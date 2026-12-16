@@ -13,6 +13,7 @@ import { idempotencyKey, limit as pageLimit, uuid } from "./arguments.js";
 import type { MfxClient } from "./client.js";
 import type { components, operations } from "./generated/api.js";
 import { everyItem, pageOf, type Page } from "./pages.js";
+import { Secret } from "./secrets.js";
 
 /** A terminal, as the API describes it. */
 export type Terminal = components["schemas"]["TenantTerminal"];
@@ -61,6 +62,28 @@ export interface CreateTerminal {
   readonly instruments?: readonly string[];
   readonly labels?: Readonly<Record<string, string>>;
   readonly redundancy?: Redundancy;
+}
+
+/** A master credential trades; an investor credential reads only and turns execution off. */
+export type CredentialType = components["schemas"]["CredentialSubmission"]["cred_type"];
+/** The answer to a credential submission: a reference, and nothing a secret could live in. */
+export type CredentialAccepted = components["schemas"]["CredentialAccepted"];
+
+/** What {@link Terminals.submitCredentials} takes. */
+export interface SubmitCredentials {
+  /** The broker login (the trading account number), a whole number from 1. */
+  readonly login: number;
+  /**
+   * The broker password, best wrapped in {@link Secret} so it cannot be printed by accident. It
+   * travels once, in this request's body, and the SDK keeps no copy.
+   */
+  readonly password: Secret | string;
+  /** The broker server name as the broker publishes it; must be the terminal's own server. */
+  readonly server: string;
+  /** Required: the same key sent again returns the original answer, not a second submission. */
+  readonly idempotencyKey: string;
+  /** `master` unless given. An `investor` credential turns execution off. */
+  readonly credType?: CredentialType;
 }
 
 /** What {@link Terminals.page} takes. */
@@ -263,6 +286,55 @@ export class Terminals {
       body,
       idempotencyKey: key,
     })) as Terminal;
+  }
+
+  /**
+   * Put a broker login on a terminal. The only request in MFX Hub that carries a secret: the
+   * platform wraps it, writes it to its secret store and never stores, logs or echoes it, and the
+   * answer is a reference and nothing else. An `investor` credential turns execution off, and
+   * `execution_disabled` on the answer says so here rather than at the first refused order.
+   * Sent once and never retried: if the answer is lost, send the same idempotency key again.
+   *
+   * The password is read from `password` when the body is built and is not kept by the client;
+   * no error this method throws carries it.
+   */
+  async submitCredentials(
+    terminalId: string,
+    request: SubmitCredentials,
+  ): Promise<CredentialAccepted> {
+    const id = uuid("terminalId", terminalId);
+    const key = idempotencyKey(request.idempotencyKey);
+    const login = request.login;
+    if (typeof login !== "number" || !Number.isSafeInteger(login)) {
+      throw new TypeError("login is a whole number");
+    }
+    if (login < 1) throw new RangeError(`login is 1 or more; got ${login}`);
+    const server = request.server;
+    if (typeof server !== "string") throw new TypeError("server is a string");
+    if (server === "" || server.length > 128) {
+      throw new RangeError("server is 1 to 128 characters");
+    }
+    // Read as unknown: a JavaScript caller can pass anything here.
+    const credType = (request.credType as unknown) ?? "master";
+    if (credType !== "master" && credType !== "investor") {
+      throw new RangeError("credType is master or investor");
+    }
+    // DECISION: a password that is not a string or a Secret, or is empty or over 256 characters,
+    // is refused before sending, and the message names only the rule broken, never the value.
+    const password = request.password;
+    if (!(password instanceof Secret) && typeof password !== "string") {
+      throw new TypeError(`password is a string or a Secret; got ${typeof password}`);
+    }
+    const plain = new Secret(password).reveal();
+    if (plain.length < 1 || plain.length > 256) {
+      throw new RangeError("password is 1 to 256 characters");
+    }
+    return (await this.#client.write({
+      method: "POST",
+      path: `/terminals/${id}/credentials`,
+      body: { login, password: plain, server, cred_type: credType },
+      idempotencyKey: key,
+    })) as CredentialAccepted;
   }
 
   /**

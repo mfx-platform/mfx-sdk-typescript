@@ -1,1 +1,3 @@
-{}
+{
+  "stream.gap_counted": "suite 0.13.0 counts a gap on events; only account: counts. Drop this when the pin moves to the suite release that moves the case to an account channel"
+}

@@ -44,9 +44,9 @@ export const PAGES = [
   },
   {
     id: "terminals",
-    files: ["terminals.ts"],
+    files: ["terminals.ts", "secrets.ts"],
     intro:
-      "`client.terminals` asks for hosted trading terminals, lists them, waits for one to be usable, reads its journal and restarts many at once.",
+      "`client.terminals` asks for hosted trading terminals, puts a broker login on one, lists them, waits for one to be usable, reads its journal and restarts many at once. A password is passed as a `Secret`, which prints as `***`.",
   },
   {
     id: "execution",

@@ -81,14 +81,18 @@ export type {
 } from "./execution.js";
 export type { CommandState, ExecutionResult, Reason, Tickets, VenueDeal } from "./results.js";
 export { Terminals, isUsable } from "./terminals.js";
+export { Secret } from "./secrets.js";
 export type {
   CreateTerminal,
+  CredentialAccepted,
+  CredentialType,
   BulkAction,
   BulkAsk,
   JournalLine,
   JournalOptions,
   PageOptions,
   Redundancy,
+  SubmitCredentials,
   Terminal,
   TerminalFilter,
   TerminalJournal,
@@ -103,6 +107,9 @@ export type {
   AccountSubscriptionPageOptions,
   Candle,
   CandleList,
+  MdServerSubscription,
+  PutServerSubscription,
+  ServerSubscriptionInterval,
 } from "./md.js";
 export { TradingAccounts } from "./trading-accounts.js";
 export type {
@@ -110,6 +117,7 @@ export type {
   AccountState,
   CtraderGrant,
   CtraderGrantStarted,
+  CtraderReturnOrigins,
   GrantScope,
   StartCtraderGrant,
   TradingAccount,

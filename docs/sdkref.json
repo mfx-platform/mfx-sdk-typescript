@@ -2,7 +2,7 @@
   "format": "mfx-sdkref/1",
   "language": "typescript",
   "package": "@mfxhub/sdk",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "install": "npm install @mfxhub/sdk",
   "links": {
     "package": "https://www.npmjs.com/package/@mfxhub/sdk",
@@ -779,14 +779,14 @@
           "anchor": "client.VERSION",
           "kind": "constant",
           "name": "VERSION",
-          "signature": "const VERSION: \"0.9.0\"",
+          "signature": "const VERSION: \"0.10.0\"",
           "doc": "This package's version."
         }
       ]
     },
     {
       "id": "terminals",
-      "intro": "`client.terminals` asks for hosted trading terminals, lists them, waits for one to be usable, reads its journal and restarts many at once.",
+      "intro": "`client.terminals` asks for hosted trading terminals, puts a broker login on one, lists them, waits for one to be usable, reads its journal and restarts many at once. A password is passed as a `Secret`, which prints as `***`.",
       "types": [
         {
           "anchor": "terminals.Terminal",
@@ -934,6 +934,65 @@
               "name": "redundancy",
               "signature": "readonly redundancy?: \"none\" | \"active_passive\" | \"active_active\"",
               "doc": ""
+            }
+          ]
+        },
+        {
+          "anchor": "terminals.CredentialType",
+          "kind": "alias",
+          "name": "CredentialType",
+          "signature": "type CredentialType = \"master\" | \"investor\"",
+          "doc": "A master credential trades; an investor credential reads only and turns execution off."
+        },
+        {
+          "anchor": "terminals.CredentialAccepted",
+          "kind": "alias",
+          "name": "CredentialAccepted",
+          "signature": "type CredentialAccepted = components[\"schemas\"][\"CredentialAccepted\"]",
+          "doc": "The answer to a credential submission: a reference, and nothing a secret could live in.",
+          "schema": "CredentialAccepted"
+        },
+        {
+          "anchor": "terminals.SubmitCredentials",
+          "kind": "interface",
+          "name": "SubmitCredentials",
+          "signature": "interface SubmitCredentials",
+          "doc": "What [Terminals.submitCredentials](#terminals.Terminals.submitCredentials) takes.",
+          "members": [
+            {
+              "anchor": "terminals.SubmitCredentials.login",
+              "kind": "field",
+              "name": "login",
+              "signature": "readonly login: number",
+              "doc": "The broker login (the trading account number), a whole number from 1."
+            },
+            {
+              "anchor": "terminals.SubmitCredentials.password",
+              "kind": "field",
+              "name": "password",
+              "signature": "readonly password: string | Secret",
+              "doc": "The broker password, best wrapped in [Secret](#terminals.Secret) so it cannot be printed by accident. It\ntravels once, in this request's body, and the SDK keeps no copy."
+            },
+            {
+              "anchor": "terminals.SubmitCredentials.server",
+              "kind": "field",
+              "name": "server",
+              "signature": "readonly server: string",
+              "doc": "The broker server name as the broker publishes it; must be the terminal's own server."
+            },
+            {
+              "anchor": "terminals.SubmitCredentials.idempotencyKey",
+              "kind": "field",
+              "name": "idempotencyKey",
+              "signature": "readonly idempotencyKey: string",
+              "doc": "Required: the same key sent again returns the original answer, not a second submission."
+            },
+            {
+              "anchor": "terminals.SubmitCredentials.credType",
+              "kind": "field",
+              "name": "credType",
+              "signature": "readonly credType?: \"master\" | \"investor\"",
+              "doc": "`master` unless given. An `investor` credential turns execution off."
             }
           ]
         },
@@ -1189,6 +1248,30 @@
               "operation": "createTerminal"
             },
             {
+              "anchor": "terminals.Terminals.submitCredentials",
+              "kind": "method",
+              "name": "submitCredentials",
+              "signature": "submitCredentials(terminalId: string, request: SubmitCredentials): Promise<CredentialAccepted>",
+              "doc": "Put a broker login on a terminal. The only request in MFX Hub that carries a secret: the\nplatform wraps it, writes it to its secret store and never stores, logs or echoes it, and the\nanswer is a reference and nothing else. An `investor` credential turns execution off, and\n`execution_disabled` on the answer says so here rather than at the first refused order.\nSent once and never retried: if the answer is lost, send the same idempotency key again.\n\nThe password is read from `password` when the body is built and is not kept by the client;\nno error this method throws carries it.",
+              "params": [
+                {
+                  "name": "terminalId",
+                  "type": "string",
+                  "doc": ""
+                },
+                {
+                  "name": "request",
+                  "type": "SubmitCredentials",
+                  "doc": ""
+                }
+              ],
+              "returns": {
+                "type": "Promise<CredentialAccepted>",
+                "doc": ""
+              },
+              "operation": "submitCredentials"
+            },
+            {
               "anchor": "terminals.Terminals.waitUntilActive",
               "kind": "method",
               "name": "waitUntilActive",
@@ -1274,6 +1357,62 @@
                 "doc": ""
               },
               "operation": "cancelBulkAction"
+            }
+          ]
+        },
+        {
+          "anchor": "terminals.Secret",
+          "kind": "class",
+          "name": "Secret",
+          "signature": "class Secret",
+          "doc": "A string that renders as `***` everywhere except [Secret.reveal](#terminals.Secret.reveal).",
+          "members": [
+            {
+              "anchor": "terminals.Secret.constructor",
+              "kind": "constructor",
+              "name": "constructor",
+              "signature": "constructor(value: string | Secret)",
+              "doc": "Wrap a string, or take the value of another Secret. Anything else is a TypeError.",
+              "params": [
+                {
+                  "name": "value",
+                  "type": "string | Secret",
+                  "doc": ""
+                }
+              ]
+            },
+            {
+              "anchor": "terminals.Secret.reveal",
+              "kind": "method",
+              "name": "reveal",
+              "signature": "reveal(): string",
+              "doc": "The value itself. Every call site is a place a secret can escape: keep them few.",
+              "returns": {
+                "type": "string",
+                "doc": ""
+              }
+            },
+            {
+              "anchor": "terminals.Secret.toString",
+              "kind": "method",
+              "name": "toString",
+              "signature": "toString(): string",
+              "doc": "`Secret(***)`: what `String()`, a template literal and string concatenation show.",
+              "returns": {
+                "type": "string",
+                "doc": ""
+              }
+            },
+            {
+              "anchor": "terminals.Secret.toJSON",
+              "kind": "method",
+              "name": "toJSON",
+              "signature": "toJSON(): string",
+              "doc": "`***`: what `JSON.stringify` writes in place of the value.",
+              "returns": {
+                "type": "string",
+                "doc": ""
+              }
             }
           ]
         }
@@ -2325,11 +2464,19 @@
           "schema": "CtraderGrantStarted"
         },
         {
+          "anchor": "trading-accounts.CtraderReturnOrigins",
+          "kind": "alias",
+          "name": "CtraderReturnOrigins",
+          "signature": "type CtraderReturnOrigins = components[\"schemas\"][\"CtraderReturnOrigins\"]",
+          "doc": "The https origins a cTrader grant may send the trader back to, and whether they are enforced.",
+          "schema": "CtraderReturnOrigins"
+        },
+        {
           "anchor": "trading-accounts.GrantScope",
           "kind": "alias",
           "name": "GrantScope",
           "signature": "type GrantScope = \"accounts\" | \"trading\"",
-          "doc": "What a grant lets MFX Hub do: `accounts` reads only, `trading` reads and trades."
+          "doc": ""
         },
         {
           "anchor": "trading-accounts.StartCtraderGrant",
@@ -2981,6 +3128,42 @@
                 "doc": ""
               },
               "operation": "revokeCtraderGrant"
+            },
+            {
+              "anchor": "trading-accounts.TradingAccounts.ctraderReturnOrigins",
+              "kind": "method",
+              "name": "ctraderReturnOrigins",
+              "signature": "ctraderReturnOrigins(): Promise<CtraderReturnOrigins>",
+              "doc": "The https origins a cTrader grant may send the trader back to, like an OAuth client's\nredirect URIs (`acct:read`). `enforced` is true once the list is not empty: a grant's\n`returnUrl` is then checked against it.",
+              "returns": {
+                "type": "Promise<CtraderReturnOrigins>",
+                "doc": ""
+              },
+              "operation": "getCtraderReturnOrigins"
+            },
+            {
+              "anchor": "trading-accounts.TradingAccounts.setCtraderReturnOrigins",
+              "kind": "method",
+              "name": "setCtraderReturnOrigins",
+              "signature": "setCtraderReturnOrigins(origins: readonly string[], options: Keyed): Promise<CtraderReturnOrigins>",
+              "doc": "Replace the whole list of return origins; an empty list removes them all (`term:write`). Each\nis a scheme and host, and a port when it is not 443, with no path, query or fragment\n(`https://app.example.com`). The platform lower-cases the host, drops `:443`, removes\nduplicates and answers the list sorted, so what comes back may differ in form from what was\nsent. An origin that does not match is a `ValidationError` naming its index, and nothing is\nreplaced. Once the list is not empty, a grant whose `returnUrl` has another origin is refused\nwith `details.reason` `return_url_unregistered`. At most 20 origins. Sent once and never\nretried.",
+              "params": [
+                {
+                  "name": "origins",
+                  "type": "readonly string[]",
+                  "doc": ""
+                },
+                {
+                  "name": "options",
+                  "type": "Keyed",
+                  "doc": ""
+                }
+              ],
+              "returns": {
+                "type": "Promise<CtraderReturnOrigins>",
+                "doc": ""
+              },
+              "operation": "setCtraderReturnOrigins"
             }
           ]
         }
@@ -3370,6 +3553,21 @@
           "schema": "AccountMdSubscription"
         },
         {
+          "anchor": "market-data.MdServerSubscription",
+          "kind": "alias",
+          "name": "MdServerSubscription",
+          "signature": "type MdServerSubscription = components[\"schemas\"][\"MdServerSubscription\"]",
+          "doc": "The tenant's subscription to a whole server's quotes, one per server, on the channel\n`md:{server_id}`: `state` is `pending`, `streaming` or `degraded` (then `degraded_reason`).",
+          "schema": "MdServerSubscription"
+        },
+        {
+          "anchor": "market-data.ServerSubscriptionInterval",
+          "kind": "alias",
+          "name": "ServerSubscriptionInterval",
+          "signature": "type ServerSubscriptionInterval = 200 | 500 | 5000 | 4000 | 3000 | 2000 | 1000 | 250",
+          "doc": "The intervals, in milliseconds, a server subscription may send at."
+        },
+        {
           "anchor": "market-data.CandleList",
           "kind": "alias",
           "name": "CandleList",
@@ -3384,6 +3582,25 @@
           "signature": "type Candle = CandleList[\"items\"][number]",
           "doc": "One bar: `o`, `h`, `l`, `c` as decimal strings, `v` the tick volume, `ts` its open time.",
           "schema": "Candle"
+        },
+        {
+          "anchor": "market-data.PutServerSubscription",
+          "kind": "interface",
+          "name": "PutServerSubscription",
+          "signature": "interface PutServerSubscription extends Keyed",
+          "doc": "What [MarketData.putServerSubscription](#market-data.MarketData.putServerSubscription) takes.",
+          "extends": [
+            "Keyed"
+          ],
+          "members": [
+            {
+              "anchor": "market-data.PutServerSubscription.intervalMs",
+              "kind": "field",
+              "name": "intervalMs",
+              "signature": "readonly intervalMs?: 200 | 500 | 5000 | 4000 | 3000 | 2000 | 1000 | 250",
+              "doc": "How often the channel sends each symbol's newest quote, at most once per this many\nmilliseconds: 200, 250, 500, 1000, 2000, 3000, 4000 or 5000. Left out, the platform's 1000."
+            }
+          ]
         },
         {
           "anchor": "market-data.AccountSubscriptionPageOptions",
@@ -3599,6 +3816,73 @@
                 "doc": ""
               },
               "operation": "getAccountCandles"
+            },
+            {
+              "anchor": "market-data.MarketData.putServerSubscription",
+              "kind": "method",
+              "name": "putServerSubscription",
+              "signature": "putServerSubscription(serverId: string, options: PutServerSubscription): Promise<MdServerSubscription>",
+              "doc": "Subscribe to every quote of a whole server, on `md:{serverId}` (`md:write`). One per server\nand tenant: it covers every symbol your terminals on that server read, now and later, names\nnone, and adds no symbol to any terminal. Putting again changes the interval. Sent once and\nnever retried; the same `idempotencyKey` again answers the same subscription. A suspended\nbilling profile is a `BillingPaymentRequiredError`.",
+              "params": [
+                {
+                  "name": "serverId",
+                  "type": "string",
+                  "doc": ""
+                },
+                {
+                  "name": "options",
+                  "type": "PutServerSubscription",
+                  "doc": ""
+                }
+              ],
+              "returns": {
+                "type": "Promise<MdServerSubscription>",
+                "doc": ""
+              },
+              "operation": "putServerSubscription"
+            },
+            {
+              "anchor": "market-data.MarketData.serverSubscription",
+              "kind": "method",
+              "name": "serverSubscription",
+              "signature": "serverSubscription(serverId: string): Promise<MdServerSubscription>",
+              "doc": "The tenant's whole-server subscription, with its `state` and, when `degraded`, why\n(`md:read`). A stopped subscription is gone: this is a `NotFoundError`, and a later\n`putServerSubscription` makes a new one.",
+              "params": [
+                {
+                  "name": "serverId",
+                  "type": "string",
+                  "doc": ""
+                }
+              ],
+              "returns": {
+                "type": "Promise<MdServerSubscription>",
+                "doc": ""
+              },
+              "operation": "getServerSubscription"
+            },
+            {
+              "anchor": "market-data.MarketData.deleteServerSubscription",
+              "kind": "method",
+              "name": "deleteServerSubscription",
+              "signature": "deleteServerSubscription(serverId: string, options: Keyed): Promise<void>",
+              "doc": "Stop the whole-server subscription (`md:write`); `md:{serverId}` is then `not_subscribed`.\nPer-symbol subscriptions are not affected. Sent once and never retried.",
+              "params": [
+                {
+                  "name": "serverId",
+                  "type": "string",
+                  "doc": ""
+                },
+                {
+                  "name": "options",
+                  "type": "Keyed",
+                  "doc": ""
+                }
+              ],
+              "returns": {
+                "type": "Promise<void>",
+                "doc": ""
+              },
+              "operation": "deleteServerSubscription"
             }
           ]
         }
@@ -3762,7 +4046,7 @@
                 {
                   "name": "seq",
                   "type": "number | null",
-                  "doc": "Increases per channel; a jump is counted in `stats.dropped`."
+                  "doc": "Increases per channel. On an `account:` channel it counts messages one by one and a jump is\ncounted in `stats.dropped`; elsewhere it is a position, and ticks published together share one."
                 },
                 {
                   "name": "type",
@@ -3794,7 +4078,7 @@
               "kind": "property",
               "name": "seq",
               "signature": "readonly seq: number | null",
-              "doc": "Increases per channel; a jump is counted in `stats.dropped`."
+              "doc": "Increases per channel. On an `account:` channel it counts messages one by one and a jump is\ncounted in `stats.dropped`; elsewhere it is a position, and ticks published together share one."
             },
             {
               "anchor": "stream.StreamMessage.type",
@@ -3942,7 +4226,7 @@
               "kind": "field",
               "name": "dropped",
               "signature": "readonly dropped: number",
-              "doc": "Messages the sequence numbers prove were not delivered, over every channel."
+              "doc": "Messages the sequence numbers prove were not delivered. Only an `account:` channel's `seq`\ncounts one by one, so only its gaps are counted."
             },
             {
               "anchor": "stream.StreamStats.resyncs",
@@ -8559,6 +8843,13 @@
               "name": "retryAfterS",
               "signature": "readonly retryAfterS: number | null",
               "doc": "How long the platform asked the caller to wait, from Retry-After."
+            },
+            {
+              "anchor": "errors.MfxApiError.retryable",
+              "kind": "property",
+              "name": "retryable",
+              "signature": "readonly retryable: boolean",
+              "doc": "Whether sending the same request again later can work, as the contract's `x-error-catalogue`\nsays: true when the code is retryable there, or when `details.reason` is one of the code's\n`retryable_reasons` (`target_not_read` under `state_error`: a billing hold, the position or\npending order is not read yet; wait [retryAfterS](#errors.MfxApiError.retryAfterS) and send it again). False for a code\nthis version does not know. The SDK never retries a write itself; a repeated write goes under\nthe same idempotency key."
             }
           ]
         },
@@ -8845,6 +9136,20 @@
               "name": "action",
               "signature": "readonly action: BillingAction | null",
               "doc": "What clears it, with the portal page that does it; null if the platform named none."
+            },
+            {
+              "anchor": "errors.BillingPaymentRequiredError.hint",
+              "kind": "property",
+              "name": "hint",
+              "signature": "readonly hint: string | null",
+              "doc": "The write that is still allowed, when the platform names one: `POSITION_CLOSE` for a partial\nclose above the position's volume, `ORDER_CANCEL` for a pending order whose expiry would be\nmade later or removed; null when it names none. Read a word you do not know as text."
+            },
+            {
+              "anchor": "errors.BillingPaymentRequiredError.replayUnknown",
+              "kind": "property",
+              "name": "replayUnknown",
+              "signature": "readonly replayUnknown: boolean",
+              "doc": "True when a write refused in a cool-off, or after the stop, carried an `Idempotency-Key` the\nplatform could not look up first: a write sent earlier under that key may already have been\naccepted, so check the resource before sending it again under a new key. False when the\nplatform did not say."
             }
           ]
         },
@@ -8875,11 +9180,27 @@
           "kind": "error",
           "name": "StateError",
           "signature": "class StateError extends ConflictError",
-          "doc": "The thing exists and is not in a state this can be done in.",
+          "doc": "The thing exists and is not in a state this can be done in.\n\n[reason](#errors.StateError.reason) is the platform's word for which (`details.reason`), and [state](#errors.StateError.state) the\nobject's state (`details.state`); null when it gave none. `billing_suspended` is the one a\ncaller meets for a missing payment: the account was stopped and its terminal is undeployed, so\nnothing reached the broker. It is not retryable; manage the position at your broker, and pay to\nhave the terminal redeployed. `target_not_read` is the exception: the position or pending order is\nnot read yet under a billing hold, so [MfxApiError.retryable](#errors.MfxApiError.retryable) is true; wait `retryAfterS`.",
           "extends": [
             "ConflictError"
           ],
-          "code": "state_error"
+          "code": "state_error",
+          "members": [
+            {
+              "anchor": "errors.StateError.reason",
+              "kind": "property",
+              "name": "reason",
+              "signature": "readonly reason: string | null",
+              "doc": "The platform's reason word (`details.reason`), e.g. `billing_suspended`; null if none."
+            },
+            {
+              "anchor": "errors.StateError.state",
+              "kind": "property",
+              "name": "state",
+              "signature": "readonly state: string | null",
+              "doc": "The object's lifecycle state (`details.state`), when the platform names it; else null."
+            }
+          ]
         },
         {
           "anchor": "errors.DueDocument",

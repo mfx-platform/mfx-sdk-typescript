@@ -50,7 +50,44 @@ export class MfxApiError extends MfxError {
   ) {
     super(message);
   }
+
+  /**
+   * Whether sending the same request again later can work, as the contract's `x-error-catalogue`
+   * says: true when the code is retryable there, or when `details.reason` is one of the code's
+   * `retryable_reasons` (`target_not_read` under `state_error`: a billing hold, the position or
+   * pending order is not read yet; wait {@link retryAfterS} and send it again). False for a code
+   * this version does not know. The SDK never retries a write itself; a repeated write goes under
+   * the same idempotency key.
+   */
+  get retryable(): boolean {
+    if (RETRYABLE_CODES.has(this.code)) return true;
+    const reason = this.details["reason"];
+    return typeof reason === "string" && (RETRYABLE_REASONS[this.code]?.includes(reason) ?? false);
+  }
 }
+
+// The contract's x-error-catalogue, http entries, as vendored in spec/openapi.yaml. A test holds
+// both tables to the vendored spec, so a spec sync that changes either one fails there.
+const RETRYABLE_CODES: ReadonlySet<string> = new Set([
+  "reads_busy",
+  "terminal_reads_limit",
+  "scan_open",
+  "farm_frozen",
+  "maintenance",
+  "operation_in_progress",
+  "cooldown",
+  "tenant_rate",
+  "concurrency",
+  "farm_capacity",
+  "rate_limited",
+  "mfa_locked",
+  "upstream_error",
+  "dependency_unavailable",
+  "internal_error",
+]);
+const RETRYABLE_REASONS: Readonly<Record<string, readonly string[]>> = {
+  state_error: ["target_not_read"],
+};
 
 /** The request cannot be taken as it was sent; `details` says which part. */
 export class ValidationError extends MfxApiError {
@@ -267,6 +304,25 @@ export class BillingPaymentRequiredError extends PaymentRequiredError {
       invoiceId: textOrNull(action["invoice_id"]),
     };
   }
+
+  /**
+   * The write that is still allowed, when the platform names one: `POSITION_CLOSE` for a partial
+   * close above the position's volume, `ORDER_CANCEL` for a pending order whose expiry would be
+   * made later or removed; null when it names none. Read a word you do not know as text.
+   */
+  get hint(): string | null {
+    return wordOrNull(this.details["hint"]);
+  }
+
+  /**
+   * True when a write refused in a cool-off, or after the stop, carried an `Idempotency-Key` the
+   * platform could not look up first: a write sent earlier under that key may already have been
+   * accepted, so check the resource before sending it again under a new key. False when the
+   * platform did not say.
+   */
+  get replayUnknown(): boolean {
+    return this.details["replay_unknown"] === true;
+  }
 }
 
 /** No such thing; also the answer for another tenant's id. */
@@ -277,9 +333,28 @@ export class NotFoundError extends MfxApiError {
 export class ConflictError extends MfxApiError {
   override name = "ConflictError";
 }
-/** The thing exists and is not in a state this can be done in. */
+/**
+ * The thing exists and is not in a state this can be done in.
+ *
+ * {@link reason} is the platform's word for which (`details.reason`), and {@link state} the
+ * object's state (`details.state`); null when it gave none. `billing_suspended` is the one a
+ * caller meets for a missing payment: the account was stopped and its terminal is undeployed, so
+ * nothing reached the broker. It is not retryable; manage the position at your broker, and pay to
+ * have the terminal redeployed. `target_not_read` is the exception: the position or pending order is
+ * not read yet under a billing hold, so {@link MfxApiError.retryable} is true; wait `retryAfterS`.
+ */
 export class StateError extends ConflictError {
   override name = "StateError";
+
+  /** The platform's reason word (`details.reason`), e.g. `billing_suspended`; null if none. */
+  get reason(): string | null {
+    return textOrNull(this.details["reason"]);
+  }
+
+  /** The object's lifecycle state (`details.state`), when the platform names it; else null. */
+  get state(): string | null {
+    return textOrNull(this.details["state"]);
+  }
 }
 /** A legal document due, as a refusal for an unaccepted agreement names it. */
 export interface DueDocument {

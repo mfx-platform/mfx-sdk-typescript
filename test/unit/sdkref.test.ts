@@ -319,6 +319,10 @@ const WINDOW = { from: new Date("2026-01-01T00:00:00Z"), to: new Date("2026-01-0
 const ARGS: Record<string, unknown[]> = {
   "Terminals.create": [{ brokerId: ID, serverId: ID, idempotencyKey: KEY }],
   "Terminals.bulkRestart": [{ reason: "nightly", terminalIds: [ID], idempotencyKey: KEY }],
+  "Terminals.submitCredentials": [
+    ID,
+    { login: 1, password: "p", server: "Broker-Demo", idempotencyKey: KEY },
+  ],
   "Execution.placeOrder": [ID, ORDER_ARGS],
   "Execution.modifyOrder": [ID, 1, { price: "1.1", idempotencyKey: KEY }],
   "Execution.modifyPosition": [ID, 1, { sl: "1.1", idempotencyKey: KEY }],
@@ -387,6 +391,7 @@ const ARGS: Record<string, unknown[]> = {
   "Copy.removeGroupFollowers": [ID, [ID], { idempotencyKey: KEY }],
   "Copy.closeGroup": [ID, { reason: "closing", pause: true, idempotencyKey: KEY }],
   "Copy.rolloverGroup": [ID, { dryRun: true }],
+  "TradingAccounts.setCtraderReturnOrigins": [["https://app.example.com"], { idempotencyKey: KEY }],
 };
 
 /** Generic arguments from a method's parameters: an id for a string, 1 for a number, a key for options. */

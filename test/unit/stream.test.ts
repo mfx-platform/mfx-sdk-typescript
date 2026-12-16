@@ -133,10 +133,11 @@ describe("the stream resumes after a reconnect, stops on re-authenticate, and co
     expect(String(stream)).toBe("MfxStream(wss://ws.dev.mfxhub.com/v1/stream, channels=1)");
   });
 
-  it("counts the messages a channel's seq proves were not delivered", async () => {
-    const net = scripted(new Scripted([msg("events", 1), msg("events", 4)]));
+  it("counts the messages an account channel's seq proves were not delivered", async () => {
+    const account = Channel.account(TERMINAL);
+    const net = scripted(new Scripted([msg(account, 1), msg(account, 2), msg(account, 5)]));
     const stream = await client().stream({ connect: net.connect, maxReconnects: 0 });
-    await stream.subscribe("events");
+    await stream.subscribe(account);
     await drain(stream);
     expect(stream.stats.dropped).toBe(2);
   });
@@ -499,4 +500,58 @@ describe("closing a stream ends it, even while a read waits or a reconnect is un
     expect(late.closes).toBe(1);
     expect(opens).toBe(2);
   });
+});
+
+describe("a seq that is only a position never counts as dropped messages, on any channel but account", () => {
+  const base = 1795773714406000;
+  const channels: Readonly<Record<string, readonly number[]>> = {
+    [MD]: [base, base, base + 502],
+    [Channel.candles(SERVER, "EURUSD", "M1")]: [base, base + 60000, base + 120000],
+    [Channel.book(SERVER, "EURUSD")]: [base, base + 3, base + 900],
+    [Channel.ea(TERMINAL)]: [base, base + 5, base + 6000],
+    events: [base, base + 11, base + 5000],
+    [RESULTS]: [base, base + 2, base + 4000],
+  };
+  for (const [channel, seqs] of Object.entries(channels)) {
+    it(`counts nothing on ${channel.split(":")[0]}`, async () => {
+      const net = scripted(new Scripted(seqs.map((seq) => msg(channel, seq))));
+      const stream = await client().stream({ connect: net.connect, maxReconnects: 0 });
+      await stream.subscribe(channel);
+      const events = await drain(stream);
+      expect(events.map((e) => (e as StreamMessage).seq)).toEqual([...seqs]);
+      expect(stream.stats.dropped).toBe(0);
+    });
+  }
+});
+
+describe("a server channel md:{server_id} is accepted and subscribes", () => {
+  it("subscribes md:{server_id}", async () => {
+    const channel = `md:${SERVER}`;
+    const net = scripted(new Scripted([{ op: "ack", ch: channel }, msg(channel, 1)]));
+    const stream = await client().stream({ connect: net.connect, maxReconnects: 0 });
+    await stream.subscribe(channel);
+    expect(stream.channels).toEqual([channel]);
+    expect(net.connections[0]?.sent).toEqual([{ op: "subscribe", ch: channel }]);
+  });
+});
+
+describe("a key that is not a server or symbol channel is still refused", () => {
+  const bad = [
+    "md:",
+    `md:${SERVER.slice(0, -1)}`,
+    `md:${SERVER}0`,
+    `md:${SERVER}:`,
+    `md:${SERVER}:EUR:USD`,
+    `md:${SERVER}
+`,
+    "md:EquitiSecurities-Demo",
+    `md:${SERVER.toUpperCase()}`,
+  ];
+  for (const key of bad) {
+    it(`refuses ${JSON.stringify(key)}`, async () => {
+      const net = scripted(new Scripted([]));
+      const stream = await client().stream({ connect: net.connect, maxReconnects: 0 });
+      await expect(stream.subscribe(key)).rejects.toThrow(RangeError);
+    });
+  }
 });

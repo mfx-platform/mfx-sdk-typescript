@@ -183,22 +183,23 @@ tags:
     minimum of one day. A full month costs exactly the monthly price. Removing an account stops
     its billing from the next day. A prepaid balance is debited once a day; invoiced profiles
     are invoiced monthly. Not billed: time MFX Hub itself was down (credited), an account
-    suspended or disabled by MFX Hub, and an account held because a payment is missing.
+    suspended or disabled by MFX Hub.
 
-    **When a payment is missing.** A profile first gets a notice (a prepaid balance that will
-    last fewer days than the notice setting, or an invoice due within it), then a reminder that
-    names the suspension date. From the reminder, a request that would add something billed
-    (a new account, an add-on switched on) is refused with **402 `billing_payment_required`**,
-    `details.stage = reminder`. On the suspension date the profile's MT5 terminals are disabled
-    and its cTrader connections stopped; nothing is deleted. From then every write that adds or
-    continues billed service on those accounts is 402 `billing_payment_required` with
-    `details.stage = suspended`; writes that only cancel, close, retire, remove or pause are always
-    allowed and never get it, so a program can always wind down; reads keep answering. `details` names the tenant and the billing profile, the cause, the date the stage
-    began (`since`), the first suspended moment (`suspends_at`), the last moment a payment avoids it
-    (`pay_by`) and what to do (`action`: a top-up or an invoice to pay, with `portal_path`, the
-    portal page relative to the portal's address). The amount that clears it and the invoice's id
-    are in `action` only for a caller with billing permission. Paying releases the accounts, usually within the hour. Billing reads, this
-    tag's routes, are never refused for billing.
+    **When a payment is missing.** A write that adds something billed (a new account, an add-on, a
+    new subscription) is refused with **402 `billing_payment_required`**, and so is an order or a
+    change that opens or widens exposure: a new order, a widened or removed stop, a trailing stop
+    set, a pending order's price moved or its expiry made later or removed, and a partial close
+    above the position's volume. Once the stage is suspended, a write that continues billed
+    service, such as a market-data subscription, is refused with the same 402. A close, a close-by, a cancel, a partial close up to the volume
+    held, a tighter or added stop and a trailing stop cleared always work, and so do sign-in,
+    billing and support. Days are still billed. A change on a position or a pending order the
+    platform has not yet read is 409 `target_not_read` with Retry-After, never this 402. `details`
+    names the tenant and the billing profile, the cause, the date the stage began (`since`), the
+    first suspended moment (`suspends_at`), the last moment a payment avoids it (`pay_by`) and
+    what to do (`action`: a top-up or an invoice to pay, with `portal_path`, the portal page
+    relative to the portal's address). The amount that clears it and the invoice's id are in
+    `action` only for a caller with billing permission. Billing reads, this tag's routes, are
+    never refused for billing.
 
     **Paging.** `GET /billing/invoices` is cursor-paginated like every list (`cursor`,
     `limit` up to 200, `next_cursor` null on the last page). The other reads return one object.
@@ -210,7 +211,10 @@ x-error-catalogue:
     whether sending the same thing again later can work: for an http code, the same request unchanged;
     for a command reason, the same order under a new Idempotency-Key. A command whose state is UNKNOWN
     is never retryable, whatever its reason: check deal history first. A code or reason not listed here
-    may be added later; a client must handle one it does not know.'
+    may be added later; a client must handle one it does not know. retryable_reasons, where an http entry
+    has it, lists the values of ErrorBody.details.reason for which that code is retryable although its
+    retryable is false: such an answer may be sent again, the same request unchanged, after its Retry-After.
+    For any other reason, or none, the entry''s retryable holds.'
   entries:
   - code: validation_error
     kind: http
@@ -226,7 +230,8 @@ x-error-catalogue:
     status: 401
     retryable: false
     cause: 'The request is not signed by a key the platform accepts: headers missing, clock skew, a reused
-      nonce, an unknown or expired key, or a bad signature.'
+      nonce, an expired key, or a key or signature that does not verify (not_authenticated, one word for
+      both).'
     action: Read details.reason; fix the signing, the clock or the key, then send a newly signed request.
   - code: forbidden
     kind: http
@@ -250,7 +255,12 @@ x-error-catalogue:
     kind: http
     status: 409
     retryable: false
-    cause: The thing exists but is not in a state this can be done in.
+    retryable_reasons:
+    - target_not_read
+    cause: 'One reason is retryable: details.reason target_not_read on an order or a position change means
+      the position or the pending order is not read yet (a billing hold is in force and it must be checked
+      first); send it again after Retry-After, or close in full.  The thing exists but is not in a state
+      this can be done in.'
     action: Read the thing's state and act only when it allows this.
   - code: unprocessable
     kind: http
@@ -476,14 +486,16 @@ x-error-catalogue:
     kind: http
     status: 402
     retryable: false
-    cause: A payment is missing on the billing profile the request falls under. At the reminder stage
-      (details.stage reminder) it comes only from a request that adds something billed, such as a new
-      account or an add-on switched on. Once suspended (details.stage suspended) it comes from writes
-      that add or continue billed service on the tenant or the profile, such as orders, account changes
-      and copy and risk settings; writes that only cancel, close, retire, remove or pause are always allowed.
-      details names the tenant, the billing profile, the cause, since, the suspension date and the action;
-      the amount and the invoice id are in the action only for a caller with billing permission. Map it
-      by its code, whatever the route.
+    cause: A payment is missing on the billing profile the request falls under. It comes from a request
+      that adds something billed, such as a new account or an add-on switched on, and from an order or
+      a change that would open or widen exposure (a new order, a widened or removed stop, a trailing stop
+      set, a pending order's entry or second price moved or its expiry made later or removed, a partial
+      close above the position's volume); a close, a cancel, a close by, a partial close up to the position's
+      volume, a tighter or added stop and a trailing stop cleared always pass. Once suspended (details.stage
+      suspended) it also comes from a write that continues billed service, such as a market-data subscription.
+      details names the tenant, the billing profile, the stage, the cause, since, suspends_at, pay_by
+      and the action; the amount and the invoice id are in the action only for a caller with billing permission.
+      Map it by its code, whatever the route.
     action: Do what details.action says (top up the balance, or pay the invoice it names), then send the
       request again; the accounts are released after payment, usually within the hour.
   - code: payment_failed
@@ -1076,12 +1088,15 @@ x-error-catalogue:
     retryable: false
     cause: A version of the Terms of Service or the MetaTrader 5 licence that your organisation must accept
       took effect, its grace period has ended, and the organisation's owner has not accepted it; until
-      then new accounts, expert advisor attaches, new orders (portal and API) and settings changes are
-      refused. Signing in, reads, closing positions and cancelling orders still work, and running accounts,
-      stops and open positions are untouched. details.documents names each document, the version and when
-      its grace period ended.
-    action: The organisation's owner accepts the version in the customer portal; then send the request
-      again.
+      then new accounts, expert advisor attaches, new orders (portal and API), settings changes and the
+      Copy Trading writes that can add copying (a new leader or follow, a resume, an update, a stop-out
+      reset, members added or removed, a rollover and an external leader's open) are refused. Signing
+      in, reads, closing positions and cancelling orders still work, and running accounts, stops and open
+      positions are untouched. details.documents names each document, the version and when its grace period
+      ended.
+    action: 'The organisation''s owner accepts the version in the customer portal; then send the request
+      again. A refusal of an order whose Idempotency-Key may already have placed a command carries details.replay_unknown:
+      true: check your orders before sending it again with a new key.'
   - code: service_agreement_not_accepted
     kind: http
     status: 409
@@ -1089,9 +1104,10 @@ x-error-catalogue:
     cause: Your organisation is moving to another plan and the new plan's Service Agreement has not been
       accepted yet, or a version of your plan's Service Agreement that must be accepted is past its grace
       period unaccepted. Until it is accepted, adding a terminal, attaching an expert advisor, generating
-      or replacing an API key and asking for higher limits are refused. Nothing running is touched, and
-      every read, order and position call works. details.plan_change names the change (null when none),
-      details.documents each document and version due, details.accept_url where to accept.
+      or replacing an API key, running a Quick start test call and asking for higher limits are refused.
+      Nothing running is touched, and every read, order and position call works. details.plan_change names
+      the change (null when none), details.documents each document and version due, details.accept_url
+      where to accept.
     action: An owner or admin of the organisation accepts the agreement in the customer portal at details.accept_url;
       then send the request again. GET /tenant/service-agreement says what is due.
   - code: organisation_required
@@ -1131,33 +1147,42 @@ components:
         else is 401). The private key is returned once at issue and is never stored by the platform. **A
         4xx means the caller must change something; a 5xx means retrying later, unchanged, would work**.
         A refused signature is 401 `auth_error` with `details.reason` one of `missing_headers`, `timestamp_not_epoch_ms`,
-        `nonce_format`, `timestamp_skew`, `nonce_replayed`, `unknown_key`, `expired_key`, `bad_signature`
-        or `tenant_closed`. `expired_key` is answered only when the signature verifies against the expired
-        key, so only that key''s holder learns it has expired; any other unusable key (never issued, revoked,
-        deleted, or expired but badly signed) is `unknown_key`, which says nothing about which key ids
-        exist. When the platform cannot check the nonce because its store is unreachable, the request
-        was signed correctly and is **503 `dependency_unavailable`** with `Retry-After` and `details.reason
-        = nonce_store_unavailable`: retry after that many seconds. The request is still refused, never
-        let through unchecked. The same 503 with `details.reason = nonce_memory_restarted` answers a request
-        signed before the store last came back empty: it cannot know that nonce, so a fresh signature
-        is needed; re-sign and retry. **A disabled or suspended tenant.** A correctly signed request from
-        a tenant the operator has disabled is **403 `tenant_disabled`**, every call. A suspended tenant''s
-        request is **403 `tenant_suspended`**, except reads (term:read, acct:read, md:read, the stream)
-        until `details.reads_until`, the end of its suspension grace. In both, `message` is the operator''s
-        message for the tenant, shown as given, and `details.since` is when it began. Neither is retryable:
-        it ends when the operator enables or resumes the tenant. A closed tenant stays 401 `tenant_closed`.
-        **A disabled farm.** A call that names a terminal on a farm the operator has disabled is **403
-        `farm_disabled`** (reads, orders, closes and its result and account channels alike), with `details.farm_id`
-        and `details.since`. Its terminals keep running; the call works again when the operator enables
-        the farm. **A maintenance window.** While a window runs, a call it suspends for the caller is
-        **403 `maintenance`**, with `message` "Paused for planned maintenance until 02:38 UTC." and `details.window_id`,
-        `details.window` (the label, MW-0031), `details.ends_at` (the current end), `details.service`
-        (the suspended service that refused) and `details.suspended`. Only the window''s resolved scope
-        is refused; order placement during an image upgrade is refused only for a terminal while it is
-        being moved. Open positions are never closed by a window. `GET /v1/maintenance` says what is suspended
-        and is always answered. Test vector, which an implementation should reproduce byte for byte: seed
-        bytes 00..1f, timestamp 1790000000000, nonce 3f0c9a4e5b7d4c1e9a2b6d8f0a1c2e3f, `POST /v1/terminals?dry_run=false`,
-        body `{"farm_id":"00000000-0000-0000-0000-000000000001"}` → signature OLOeJhRskf6kvodIyvrrpI/Hwlg3MXn//TTc64zpcl0qACk3BOhNfMV8yrVthZUdUXlOCntJAIrfgHTNK6faDg=='
+        `nonce_format`, `timestamp_skew`, `nonce_replayed`, `not_authenticated`, `expired_key` or `tenant_closed`.
+        `not_authenticated` is the one word for a key id that names no usable key (never issued, revoked,
+        deleted, or expired but badly signed) and for a wrong signature alike: it says nothing about which
+        key ids exist, and both take one signature check. `expired_key` is answered only when the signature
+        verifies against the expired key, so only that key''s holder learns it has expired. The true cause
+        is kept in the key''s own usage log (`reason`), never in the answer. **Refused signatures are
+        backed off.** After 20 refused signatures in a minute from one source address (an IPv6 address
+        by its /64), that address''s requests are **429 `rate_limited`** with `Retry-After` until the
+        minute ends, whatever they sign; after 20 for one key id, that key id''s requests are still checked,
+        a correctly signed one is served and only a refused one is 429. The 429 carries `details.limit
+        = auth_failures_per_min`, `details.scope` (`address` or `key`), `details.limit_value`, `details.window_s`
+        and `details.retry_after_s`; on the stream the upgrade is an error op with `rate_limited` and
+        the socket closes with 4029. When the platform cannot check the nonce because its store is unreachable,
+        the request was signed correctly and is **503 `dependency_unavailable`** with `Retry-After` and
+        `details.reason = nonce_store_unavailable`: retry after that many seconds. The request is still
+        refused, never let through unchecked. The same 503 with `details.reason = nonce_memory_restarted`
+        answers a request signed before the store last came back empty: it cannot know that nonce, so
+        a fresh signature is needed; re-sign and retry. **A disabled or suspended tenant.** A correctly
+        signed request from a tenant the operator has disabled is **403 `tenant_disabled`**, every call.
+        A suspended tenant''s request is **403 `tenant_suspended`**, except reads (term:read, acct:read,
+        md:read, the stream) until `details.reads_until`, the end of its suspension grace. In both, `message`
+        is the operator''s message for the tenant, shown as given, and `details.since` is when it began.
+        Neither is retryable: it ends when the operator enables or resumes the tenant. A closed tenant
+        stays 401 `tenant_closed`. **A disabled farm.** A call that names a terminal on a farm the operator
+        has disabled is **403 `farm_disabled`** (reads, orders, closes and its result and account channels
+        alike), with `details.farm_id` and `details.since`. Its terminals keep running; the call works
+        again when the operator enables the farm. **A maintenance window.** While a window runs, a call
+        it suspends for the caller is **403 `maintenance`**, with `message` "Paused for planned maintenance
+        until 02:38 UTC." and `details.window_id`, `details.window` (the label, MW-0031), `details.ends_at`
+        (the current end), `details.service` (the suspended service that refused) and `details.suspended`.
+        Only the window''s resolved scope is refused; order placement during an image upgrade is refused
+        only for a terminal while it is being moved. Open positions are never closed by a window. `GET
+        /v1/maintenance` says what is suspended and is always answered. Test vector, which an implementation
+        should reproduce byte for byte: seed bytes 00..1f, timestamp 1790000000000, nonce 3f0c9a4e5b7d4c1e9a2b6d8f0a1c2e3f,
+        `POST /v1/terminals?dry_run=false`, body `{"farm_id":"00000000-0000-0000-0000-000000000001"}`
+        → signature OLOeJhRskf6kvodIyvrrpI/Hwlg3MXn//TTc64zpcl0qACk3BOhNfMV8yrVthZUdUXlOCntJAIrfgHTNK6faDg=='
   parameters:
     terminalId:
       name: id
@@ -1212,7 +1237,14 @@ components:
         returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409
         `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently
         answering a different order with the first order''s result is the failure that loses money unnoticed.
-        The body is compared as its canonical JSON, and the SDK does this for the caller.'
+        The body is compared as its canonical JSON, and the SDK does this for the caller. When the first
+        request''s outcome cannot be read yet (its command may already be on its way), the same key answers
+        503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still
+        become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown:
+        true`: the key may have placed a command, so check your orders, and use a new key to place another.
+        A second command is never made under that key. A key may not start with `portal:`, the customer
+        portal''s own namespace: every write the portal''s changes are applied through (Copy Trading''s
+        and Risk Management''s) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`.'
     pathId:
       name: id
       in: path
@@ -1269,16 +1301,49 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    BillingCoolOffRefused:
+      description: '402 `billing_payment_required`: a payment is missing on the billing profile, and this
+        write is not a way out. The message is "A payment is missing on this billing profile. New trading
+        calls are refused until it is paid. Closing and cancelling still work." Same code and details
+        as every 402 `billing_payment_required`; pay, then send it again.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BillingPaymentRequiredError'
+    BillingStopped:
+      description: '409 `state_error`, `details.reason` `billing_suspended`: the account was stopped because
+        a payment is missing and its terminal is undeployed, so the request cannot reach the broker and
+        nothing was sent. `details.state` is the account''s lifecycle state. Not retryable: manage the
+        position at your broker, and pay to have the terminal redeployed (expert advisors, copy trading
+        and trailing stops then stay off until you turn them on).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TerminalNotActive:
+      description: '409 `state_error`, `details.reason` `terminal_not_active`: the terminal is in a state
+        that runs no trading command (PARKED, DRAINING, DRAINED, RETIRED or FAILED), so nothing was sent.
+        `details.state` names it. Not retryable unchanged: act when the terminal''s state allows it.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     BillingPaymentRequired:
       description: '402 `billing_payment_required`: a payment is missing on the billing profile the request
-        falls under. At the reminder stage it comes only from a request that adds something billed (a
-        new account, an add-on switched on). Once the stage is suspended it comes from writes that add
-        or continue billed service on the tenant or the profile, such as orders, account changes and copy
-        and risk settings; the operations that list this response are those writes. Writes that only cancel,
-        close, retire, remove or pause are always allowed and never get it. A client maps it by its code,
-        whatever the route. Not retryable unchanged: pay first. `details` names the tenant, the billing
-        profile, the stage, the cause, since, the suspension date and the action. The amount and the invoice
-        id are in the action only for a caller with billing permission.'
+        falls under. It comes from a request that adds something billed (a new account, an add-on switched
+        on) and from an order or a change that would open or widen exposure: a new order (a reversal on
+        a netting account included), an amend of a pending order that moves its entry or its second price
+        or makes its expiry later or removes it, a change that widens or removes a stop on a position
+        or a pending order, setting a trailing stop, or a partial close above the position''s volume.
+        Writes that only cancel, close, close by, close part of a position up to its volume, tighten or
+        add a stop, change a take profit, bring a pending order''s expiry earlier, clear a trailing stop,
+        retire, remove or pause never get it. Once the stage is suspended it also comes from a write that
+        continues billed service, such as a market-data subscription. A change the platform cannot judge
+        yet, because the position or the pending order is not read, is 409 `state_error` with details.reason
+        `target_not_read` and Retry-After, retryable, never this 402. A client maps it by its code, whatever
+        the route. Not retryable unchanged: pay first. `details` names the tenant, the billing profile,
+        the stage, the cause, since, the suspension date, the last moment a payment avoids it and the
+        action. The amount and the invoice id are in the action only for a caller with billing permission.'
       content:
         application/json:
           schema:
@@ -1364,12 +1429,11 @@ components:
             tenant_disabled: 403. The operator has disabled the tenant
             tenant_suspended: 403. The tenant is suspended and this is not a read inside its grace
             billing_payment_required: '402. A payment is missing on the billing profile the request falls
-              under: from the reminder a request that adds something billed is refused, and once suspended
-              every write on its accounts that adds or continues billed service (never one that only cancels,
-              closes, retires, removes or pauses, which is always allowed); `details` has tenant_id, billing_profile_id,
-              stage (reminder or suspended), cause, since, suspends_at, pay_by and action (action.portal_path
-              is the portal page that clears it; action.amount_usd and action.invoice_id only for a caller
-              with billing permission)'
+              under: a request that adds something billed, or an order or change that opens or widens
+              exposure, is refused (never one that only cancels, closes, closes part of a position, tightens
+              a stop or clears a trailing stop, which always passes); `details` has tenant_id, billing_profile_id,
+              stage, cause, since, suspends_at, pay_by and action (action.portal_path is the portal page
+              that clears it; action.amount_usd and action.invoice_id only for a caller with billing permission)'
             payment_failed: 402. A card payment was declined and nothing was charged; `details` has payment_id,
               decline (insufficient_funds, card_declined, expired, authentication_required, processor_error
               or other) and retry_with, another of the profile's cards or null
@@ -1440,14 +1504,15 @@ components:
             email_in_use: '409. Customer portal: the new email address belongs to another account'
             terms_outdated: '409. Customer portal: newer Terms are in force than those accepted; `details.required`'
             terms_not_accepted: '409. A Terms of Service or MetaTrader 5 licence version the organisation
-              must accept is past its grace period unaccepted: adding a terminal and attaching an expert
-              advisor are refused until an owner or admin accepts it; nothing running is touched. `details.documents`:
+              must accept is past its grace period unaccepted: adding a terminal, attaching an expert
+              advisor, a new order, a settings change and a Copy Trading write that can add copying are
+              refused until the organisation''s owner accepts it; nothing running is touched. `details.documents`:
               `[{document, number, grace_ends_at}]`'
             service_agreement_not_accepted: '409. A plan change awaits acceptance of the new plan''s Service
               Agreement, or a Service Agreement version is past its grace period unaccepted: adding a
-              terminal, attaching an expert advisor, generating or replacing an API key and asking for
-              higher limits are refused until an owner or admin accepts it; nothing running is touched.
-              `details.plan_change`, `details.documents`, `details.accept_url`'
+              terminal, attaching an expert advisor, generating or replacing an API key, running a Quick
+              start test call and asking for higher limits are refused until an owner or admin accepts
+              it; nothing running is touched. `details.plan_change`, `details.documents`, `details.accept_url`'
             organisation_required: '409. Customer portal: name the organisation to act in'
             permission_denied: '403. Customer portal: the person''s role does not allow this; `details.area`,
               `details.right`'
@@ -1833,8 +1898,10 @@ components:
           description: The bulk action it is an item of; null for an operation asked on its own
         requested_by:
           type: string
-          description: key:<key id>, admin.<email> for an operator, system.healing for an automatic recovery
-            step, or system.maintenance for a maintenance window's restart
+          description: 'Who asked, by kind: key:<key id>, operator for an operation an operator asked
+            (a tenant''s read never carries the operator''s name or email; the console''s read keeps the
+            whole value, admin.<email>), system.healing for an automatic recovery step, or system.maintenance
+            for a maintenance window''s restart'
         reason:
           type: string
         forced_stop:
@@ -2526,6 +2593,12 @@ components:
                 - standby
                 - null
                 description: With HA, which terminal places orders; null without HA
+        currency:
+          type:
+          - string
+          - 'null'
+          description: ISO 4217 code, for example USD, EUR or USC. From the account's own profile once
+            the terminal (or cTrader connector) has read it; null before
         venue_state:
           type: string
           enum:
@@ -2932,8 +3005,9 @@ components:
             to reach the broker, not a pending order''s own `expires_at`. Set from the moment the command
             is accepted, by kind: 10 s for every execution kind (order_place, order_cancel, order_modify,
             position_modify, position_close, position_close_partial, position_close_by, trailing_stop_set,
-            trailing_stop_clear), 30 s for risk_sync; an order_place may ask for 1 s to 60 s instead with
-            `expires_in_ms`'
+            trailing_stop_clear), 30 s for risk_sync, and for the read kinds 5 s for symbol_quote and
+            10 s for each of candles_read, ticks_read, deals_read, symbols_read and journal_tail; an order_place
+            may ask for 1 s to 60 s instead with `expires_in_ms`'
     OrderPlace:
       type: object
       description: 'Place an order. Refused before it reaches the broker — never rounded or trimmed: a
@@ -4532,9 +4606,20 @@ components:
           - trailing_stop_set
           - trailing_stop_clear
           - risk_sync
+          - symbol_quote
+          - candles_read
+          - ticks_read
+          - deals_read
+          - symbols_read
+          - journal_tail
           description: 'What the command does. `risk_sync` is the platform''s own: it hands the cell the
             version of the risk policy in force on the account. A tenant never sends one and may see one
-            by its id'
+            by its id. The last six are read-only and change nothing at the broker: `symbol_quote` is
+            the price read for one symbol (GET /brokers/{id}/symbols/{symbol}/quote), `candles_read` the
+            bars read for a window, `ticks_read` the ticks read forward from a moment, `deals_read` the
+            deal history read for a window, `symbols_read` what one account can trade, `journal_tail`
+            the terminal''s journal lines (GET /v1/terminals/{id}/journal). Each is sent by its own read
+            route, which waits for the answer; the command stays readable by its id'
         state:
           $ref: '#/components/schemas/CommandState'
         final:
@@ -4555,8 +4640,9 @@ components:
             to reach the broker, not a pending order''s own `expires_at`. Set from the moment the command
             is accepted, by kind: 10 s for every execution kind (order_place, order_cancel, order_modify,
             position_modify, position_close, position_close_partial, position_close_by, trailing_stop_set,
-            trailing_stop_clear), 30 s for risk_sync; an order_place may ask for 1 s to 60 s instead with
-            `expires_in_ms`'
+            trailing_stop_clear), 30 s for risk_sync, and for the read kinds 5 s for symbol_quote and
+            10 s for each of candles_read, ticks_read, deals_read, symbols_read and journal_tail; an order_place
+            may ask for 1 s to 60 s instead with `expires_in_ms`'
         result:
           oneOf:
           - $ref: '#/components/schemas/CommandResult'
@@ -5380,8 +5466,9 @@ components:
         order book as one of the tenant''s terminals read it, best price first on each side. Replace your
         book with every message. The terminal reads at its refresh rate and sends a book only when it
         differs from the last it sent, so two changes inside one read are one book. `seq` increases as
-        on `md:`; a gap is a book that was superseded before it reached you. Not a reconstruction: MFX
-        Hub builds no book from ticks or from several terminals.'
+        on `md:`: it is the stream entry id (`ms * 1000 + n`), not a count, so a gap is normal and does
+        not show a book that was lost or superseded; only `account:` counts one by one. Not a reconstruction:
+        MFX Hub builds no book from ticks or from several terminals.'
       required:
       - schema_version
       - bids
@@ -5808,6 +5895,10 @@ components:
           - active
           - suspended
           - retired
+          description: 'Whether you can put a new terminal on this broker. `active`: yes. `suspended`
+            and `retired`: the broker is still listed, but a new terminal for it is refused 422, "this
+            broker is not supported". This is the broker as a whole; whether MFX uses one of its servers
+            is that server''s `enabled`.'
         symbol_suffix:
           type: string
           description: The symbol variant this broker's accounts use by default; empty for plain names
@@ -5906,6 +5997,8 @@ components:
           type:
           - string
           - 'null'
+          description: The region where this farm's standby and warm cells are meant to sit. `null` means
+            the farm's own `region`; it is always present in a response, `null` when none is set.
         usages:
           type: array
           items:
@@ -5920,6 +6013,10 @@ components:
           - none
           - n_plus_1
           - active_active
+          description: 'How much spare warm capacity the farm keeps. `n_plus_1` and `active_active`: at
+            least one spare warm cell is kept. `none`: the farm sets no spare of its own. The platform
+            treats `n_plus_1` and `active_active` alike at farm level. A terminal''s own redundancy is
+            a separate setting with different values.'
         refresh_ms:
           type: integer
           enum:
@@ -5955,6 +6052,13 @@ components:
           - suspended
           - draining
           - retired
+          description: 'Whether a new terminal can be placed on the farm. `draft`: the farm has no cell
+            yet and takes none. `provisioning` and `active`: it takes new terminals. `disabled`: the platform
+            operator has shut the farm to tenants; its cells keep running, but nothing new is placed on
+            it and a command or credential change for a terminal already on it is refused 403 `farm_disabled`.
+            `suspended`: every cell is off and no terminal on it is live; nothing new is placed on it
+            until it resumes. `retired`: the farm is gone and is no longer listed. A farm that is not
+            taking terminals refuses a new one with 409.'
     TenantFarmPage:
       type: object
       required:
@@ -6066,10 +6170,11 @@ components:
               format: date-time
     Spread:
       type: object
-      description: 'One instrument''s spread as the tenant''s own terminal sees it. A shared feed cannot
+      description: 'One instrument''s spread as the tenant''s own terminals see it. A shared feed cannot
         answer this: the spread a user trades against is the one their broker gives *their* account, so
-        it is read from their terminal and carries `age_s` — a spread is never returned without saying
-        how old it is, because a stale spread reads as a live one and is acted on.'
+        it is the last tick one of the tenant''s own terminals on the same server reported, not necessarily
+        the terminal asked about, and it carries `age_s` — a spread is never returned without saying how
+        old it is, because a stale spread reads as a live one and is acted on.'
       required:
       - symbol
       - bid
@@ -6594,8 +6699,46 @@ components:
           enum:
           - pending
           - streaming
+          - degraded
           description: '`pending` until the platform has written the first quote for its channel, then
-            `streaming`'
+            `streaming`. `degraded` when the whole server''s quotes cannot arrive or should be arriving
+            and are not (`degraded_reason`); its channel stays granted'
+        degraded_reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - terminal_disconnected
+          - report_stale
+          - no_ticks_in_session
+          - null
+          description: 'Why the subscription is `degraded`; null in every other state. The words are a
+            per-symbol subscription''s (`MdSubscription.degraded_reason`), read for the server as a whole.
+            `terminal_disconnected`: you have no ACTIVE terminal on the server and no report of any of
+            its symbols has arrived for the unknown window. `report_stale`: a terminal is ACTIVE and still
+            none has arrived. `no_ticks_in_session`: at least three of the symbols your terminals read
+            there are trading by their own hours (all of them where fewer than three have known hours)
+            and none of the symbols has ticked for the silence window; it recovers on two reports in a
+            row that each bring a newer tick, or when fewer are trading. One silent symbol among ticking
+            ones is not a degradation: read the quote''s `broker_ts`, the symbol''s status, or hold that
+            symbol''s own subscription.'
+        degraded_since:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it became degraded; null in every other state
+        degraded_cause:
+          type:
+          - string
+          - 'null'
+          enum:
+          - broker
+          - platform
+          - null
+          description: Whose cause the degradation is; null in every other state. `platform` for the two
+            terminal reasons; for `no_ticks_in_session`, `platform` when another terminal on the server
+            ticked one of those symbols inside the window and `broker` when none did
         symbols:
           type:
           - integer
@@ -7077,6 +7220,103 @@ components:
           type: string
           format: date-time
           description: Absent when the symbol has not ticked
+    MdServerSubscriptionDegraded:
+      type: object
+      description: '`data` of an `md.server_subscription_degraded` message on the `events` channel: sent
+        once when a server subscription becomes degraded, whatever the cause. It names the server and
+        no symbol: the whole server''s quotes are not arriving. A reason or a cause that gives way to
+        another while it stays degraded sends nothing; read the subscription for the reason and the cause
+        that hold now. A symbol''s own silence is told by that symbol''s subscription (`md.subscription_degraded`).'
+      required:
+      - schema_version
+      - subscription_id
+      - broker_id
+      - server_id
+      - reason
+      - cause
+      - since
+      properties:
+        schema_version:
+          type: string
+        subscription_id:
+          type: string
+          format: uuid
+        broker_id:
+          type: string
+          format: uuid
+        server_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum:
+          - terminal_disconnected
+          - report_stale
+          - no_ticks_in_session
+        cause:
+          type: string
+          enum:
+          - broker
+          - platform
+          description: Whose cause it is, as the subscription's `degraded_cause`; on a recovery, the cause
+            it recovered from. Sent whatever the cause
+        since:
+          type: string
+          format: date-time
+        last_tick_at:
+          type: string
+          format: date-time
+          description: The newest tick among the symbols your terminals on the server read; absent when
+            none has ticked
+    MdServerSubscriptionRecovered:
+      type: object
+      description: '`data` of an `md.server_subscription_recovered` message on the `events` channel: sent
+        once when a degraded server subscription is delivering again. `reason` is what it recovered from
+        and `since` when it had become degraded.'
+      required:
+      - schema_version
+      - subscription_id
+      - broker_id
+      - server_id
+      - reason
+      - cause
+      - since
+      - recovered_at
+      properties:
+        schema_version:
+          type: string
+        subscription_id:
+          type: string
+          format: uuid
+        broker_id:
+          type: string
+          format: uuid
+        server_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum:
+          - terminal_disconnected
+          - report_stale
+          - no_ticks_in_session
+        cause:
+          type: string
+          enum:
+          - broker
+          - platform
+          description: Whose cause it is, as the subscription's `degraded_cause`; on a recovery, the cause
+            it recovered from. Sent whatever the cause
+        since:
+          type: string
+          format: date-time
+        recovered_at:
+          type: string
+          format: date-time
+        last_tick_at:
+          type: string
+          format: date-time
+          description: Absent when no symbol of the server has ticked
     MaintenanceWindowChanged:
       example:
         schema_version: '1'
@@ -9176,8 +9416,8 @@ components:
           description: Where an owner or admin accepts, in the customer portal
     RiskAmount:
       type: object
-      description: A limit as money in the account currency, or as a percentage of the rule's reference;
-        exactly one
+      description: A limit as money in the currency its rules state (currency on RiskRules or RiskChallengeRules),
+        or as a percentage of the rule's reference; exactly one
       properties:
         amount:
           type: string
@@ -9405,6 +9645,17 @@ components:
           $ref: '#/components/schemas/RiskSchedule'
         profile:
           $ref: '#/components/schemas/RiskProfile'
+        currency:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Z]{3}$
+          description: 'The ISO 4217 currency every money figure in these rules is in (a RiskAmount given
+            as amount, drawdown.initial, exposure.gross_limit, exposure.per_symbol_limit). Required when
+            any money figure is present; may be absent or null when every figure is a percentage. An account
+            whose currency differs is refused currency_mismatch, and one whose currency is not known yet
+            currency_unknown, at activation. Never converted. A version saved before currencies were stated
+            holds none, and keeps working as before: no account is checked against it'
     RiskReset:
       type: object
       required:
@@ -9629,7 +9880,14 @@ components:
                   quota_exceeded, drawdown_peak_held (the version''s trailing drawdown measures its peak
                   on another basis than the peak this account holds), billing_payment_required (a payment
                   is missing and this account holds no open position or pending order, so the add-on is
-                  not switched on; an account with open exposure is not refused for billing)'
+                  not switched on; an account with open exposure is not refused for billing); currency_mismatch
+                  (the rules state a currency and the account''s is another, named in currency), currency_unknown
+                  (the rules state a currency and the account''s profile has not been reported yet)'
+              currency:
+                type:
+                - string
+                - 'null'
+                description: 'With currency_mismatch: the account''s own currency. Absent or null otherwise'
     RiskReason:
       type: object
       required:
@@ -9702,11 +9960,18 @@ components:
           - string
           - 'null'
           enum:
+          - terminal
+          - platform
           - cell
           - ingest
           - null
-          description: 'Which reads the rules are evaluated on: the cell''s monitor, or the platform''s
-            copy of the account reads'
+          description: 'Where the account''s rules are evaluated: `terminal`, beside the account''s terminal
+            on every read; `platform`, by the platform on its copy of the account reads (monitoring then
+            reads `degraded`). Null when the account has no rules or nothing has been evaluated yet. `cell`
+            and `ingest` are deprecated and no longer sent: they are the earlier names of `terminal` and
+            `platform`, listed only so that a client built on an earlier release still reads the answer,
+            and they are removed in a later release. A client should read `terminal` and `platform` and
+            never fail on a value it does not know.'
     RiskDailyLossFigure:
       type: object
       required:
@@ -10866,6 +11131,17 @@ components:
             $ref: '#/components/schemas/RiskPeriodKind'
         on_fail:
           $ref: '#/components/schemas/RiskActions'
+        currency:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Z]{3}$
+          description: 'The ISO 4217 currency every money figure in these rules is in (the daily loss,
+            the drawdown or the profit target given as amount). Required when any money figure is present;
+            may be absent or null when every figure is a percentage. An account whose currency differs
+            is refused currency_mismatch, and one whose currency is not known yet currency_unknown, at
+            enrolment. Never converted. A version saved before currencies were stated holds none, and
+            keeps working as before: no account is checked against it'
     RiskChallengeCreate:
       type: object
       required:
@@ -14669,8 +14945,8 @@ components:
       - '184.20'
     BillingAffects:
       type: object
-      description: 'What stops on the suspension date: the MT5 terminals disabled and the cTrader connections
-        stopped, and the accounts they serve'
+      description: 'What stops on the suspension date: the MT5 terminals and the cTrader connections,
+        and the accounts they serve'
       required:
       - mt5_terminals
       - ctrader_connections
@@ -14701,15 +14977,182 @@ components:
                 enum:
                 - mt5
                 - ctrader
+    BillingCooldown:
+      type: object
+      description: 'The days from payment stopping to the accounts stopping, and where the number comes
+        from: a signed agreement wins, then an override MFX Hub set for this customer, then the plan'
+      required:
+      - days
+      - from
+      - until
+      - plan_default_days
+      properties:
+        days:
+          type: integer
+          minimum: 0
+          description: '0: payment stops and the accounts stop at the same moment'
+        from:
+          type: string
+          enum:
+          - agreement
+          - override
+          - plan
+        until:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the agreement's term or the override ends; null for the plan's value
+        plan_default_days:
+          type: integer
+          minimum: 0
+    BillingProfileEntitlements:
+      type: object
+      description: What a billing profile is entitled to, with where each value comes from. Standard and
+        Enterprise alike; no amount
+      required:
+      - billing_profile_id
+      - plan
+      - cooldown
+      - items
+      properties:
+        billing_profile_id:
+          type: string
+          format: uuid
+        plan:
+          type: string
+        cooldown:
+          $ref: '#/components/schemas/BillingCooldown'
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - entitlement_key
+            - name
+            - enabled
+            - limit
+            - plan_default
+            - from
+            - until
+            properties:
+              entitlement_key:
+                type: string
+              name:
+                type: string
+              enabled:
+                type: boolean
+                description: Your value
+              limit:
+                type:
+                - integer
+                - 'null'
+                minimum: 0
+                description: Your limit, where it has one
+              plan_default:
+                type: object
+                required:
+                - enabled
+                - limit
+                properties:
+                  enabled:
+                    type: boolean
+                  limit:
+                    type:
+                    - integer
+                    - 'null'
+                    minimum: 0
+              from:
+                type: string
+                enum:
+                - agreement
+                - override
+                - plan
+              until:
+                type:
+                - string
+                - 'null'
+                format: date-time
+                description: When the agreement's line or the override ends
+    BillingAccountStep:
+      type: object
+      description: Where one account is in the stop, or in the return after payment
+      required:
+      - account_id
+      - name
+      - venue
+      - step
+      - entered_at
+      - waiting_for
+      - risk_protection_held
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        venue:
+          type: string
+          enum:
+          - mt5
+          - ctrader
+        step:
+          type: string
+          enum:
+          - running
+          - stopping
+          - stopped
+          - starting
+          - reconciling
+          - resuming
+          description: The return goes starting, reconciling, resuming, running; no step is skipped and
+            no time is promised
+        entered_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the step began; null for an account never held
+        waiting_for:
+          type:
+          - string
+          - 'null'
+          description: 'What the step waits for once it is overdue; null when it is not. Values may be
+            added; treat one you do not know as platform_check. `login`: the login queue. `login_failed`:
+            the broker refused the login. `machine_not_started`: retried, and our team is alerted. `customer_start`:
+            you stopped it, so you start it. `operator_resume`: suspended by MFX Hub, contact support.
+            `reconcile_unproved`: positions and orders are not yet matched with the broker. `copy_set_unconfirmed`:
+            copy trading is not yet confirmed back on. `platform_check`: MFX Hub is checking.'
+        risk_protection_held:
+          type: boolean
+          description: True while MFX Hub risk protection and trailing stops do not act on the account
+    BillingAccountStepPage:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BillingAccountStep'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+        returned:
+          type: integer
+          minimum: 0
+          description: How many items are in this page; not a total
     BillingStanding:
       type: object
       description: 'Where a billing profile stands on payment. `ok`: nothing is due. `notice`: a prepaid
         balance will last fewer days than the notice setting, or an invoice is due within it. `reminder`:
         the balance is used up or the invoice is past due; `suspends_at` is the first suspended moment
         and `pay_by` the last moment a payment avoids it, and requests that add something billed are refused
-        with 402 `billing_payment_required`. `suspended`: the profile''s MT5 terminals are disabled and
-        its cTrader connections stopped, nothing deleted, and suspended days are not billed. Paying releases
-        them.'
+        with 402 `billing_payment_required`. `suspended`: from the suspension date, writes that add or
+        continue billed service are refused with the same 402, and a day the profile spends wholly suspended
+        is not billed.'
       required:
       - stage
       - cause
@@ -14760,6 +15203,36 @@ components:
           - 'null'
           format: date-time
           description: MFX Hub has held the suspension until then; null when not held
+        payment_stopped_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: 'When payment stopped: the final decline from every payment method of the profile,
+            or the overdue moment of the invoice. A payment in flight, or a card processor that does not
+            answer, is not a stop. Null before it. The stop time is `suspends_at`; with a cool-off of
+            0 the two are the same moment.'
+        cooldown:
+          oneOf:
+          - $ref: '#/components/schemas/BillingCooldown'
+          - type: 'null'
+          description: 'The cool-off this profile has: the one that set `suspends_at` from the reminder
+            on, else the one the next would have'
+        closes_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: 'Once suspended: when this profile closes if it is not paid, 30 days after the
+            stop. Its accounts, their credentials and the machines and disks that are its own are then
+            deleted; the organisation, its invoices and support stay. For a Default profile, which cannot
+            close, the accounts, logins and machines are deleted and the profile stays suspended with
+            its debt, and works again when paid. Null before the stop, and while the clock is paused by
+            an MFX Hub hold, a legal hold, a term of the agreement, an operator suspending the customer,
+            or a request made before the stop to close this profile and move its accounts to an open,
+            paid profile (an operator is told; no account is moved by the unpaid closing). Money that
+            arrives after the closing has started stays as credit on the closed profile; a refund is a
+            support case.'
         covers_days:
           type:
           - integer
@@ -14878,6 +15351,12 @@ components:
             the portal''s address. action.amount_usd and action.invoice_id are present only for a caller
             with billing permission (an API key with billing:read, or a member with Billing: Read on this
             profile); for anyone else they are absent and the path names no invoice'
+        hint:
+          type:
+          - string
+          - 'null'
+          description: 'The write still allowed: POSITION_CLOSE for a partial close above the position''s
+            volume, ORDER_CANCEL for a pending order whose expiry would be made later or removed'
       example:
         tenant_id: 6f1c2a0e-1b8d-4f7a-9a51-7d0c1a2b3c4d
         billing_profile_id: 0b7e5c1a-3d2f-4e6a-8b9c-1d2e3f4a5b6c
@@ -15140,8 +15619,8 @@ components:
           type: integer
           minimum: 0
           readOnly: true
-          description: Days from the reminder to the suspension on this organisation's plan; 0 is the
-            same day
+          description: 'The plan''s cool-off in days, the default; a profile''s own, and where it comes
+            from, is standing.cooldown. 0: payment stops and the accounts stop at the same moment'
     BillingSummary:
       type: object
       description: 'The organisation''s billing: every billing profile with its standing. Standard has
@@ -16860,7 +17339,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: tenant or farm suspended, or the account has no runner that can take commands (StateError)
+          description: tenant or farm suspended, or the account has no runner that can take commands (StateError),
+            or state_error with details.reason terminal_not_active - the terminal is PARKED, DRAINING,
+            DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged
           content:
             application/json:
               schema:
@@ -16893,6 +17374,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/TerminalNotActive'
         default:
           $ref: '#/components/responses/Error'
   /accounts/{id}/orders/{ticket}/modify:
@@ -16927,6 +17410,15 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: 'state_error - details.reason target_not_read: under a billing hold the target
+            is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active
+            - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing
+            was sent; not retryable unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /accounts/{id}/positions/{ticket}/modify:
@@ -16961,6 +17453,15 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: 'state_error - details.reason target_not_read: under a billing hold the target
+            is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active
+            - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing
+            was sent; not retryable unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /accounts/{id}/positions/{ticket}/close:
@@ -16985,6 +17486,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/TerminalNotActive'
         default:
           $ref: '#/components/responses/Error'
   /accounts/{id}/positions/{ticket}/close-partial:
@@ -17010,6 +17513,17 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '402':
+          $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: 'state_error - details.reason target_not_read: under a billing hold the position
+            is not read yet, so the volume cannot be checked; retry after Retry-After, or close the position
+            in full, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED
+            (details.state), so nothing was sent; not retryable unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /accounts/{id}/positions/{ticket}/close-by:
@@ -17037,6 +17551,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/TerminalNotActive'
         default:
           $ref: '#/components/responses/Error'
   /accounts/{id}/positions/{ticket}/trailing-stop:
@@ -17087,7 +17603,9 @@ paths:
         '202':
           $ref: '#/components/responses/CommandAccepted'
         '409':
-          description: state_error with details.reason not_on_this_venue - a cTrader account
+          description: state_error with details.reason not_on_this_venue - a cTrader account, or billing_suspended
+            - the account was stopped because a payment is missing and its terminal is undeployed, so
+            nothing was sent (not retryable; manage the position at your broker)
           content:
             application/json:
               schema:
@@ -17219,6 +17737,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CtraderReturnOrigins'
+        '402':
+          $ref: '#/components/responses/BillingCoolOffRefused'
         default:
           $ref: '#/components/responses/Error'
   /accounts/ctrader/grants/{id}/accounts:
@@ -18158,7 +18678,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: tenant or farm suspended (StateError)
+          description: tenant or farm suspended (StateError), or state_error with details.reason terminal_not_active
+            - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing
+            was sent; not retryable unchanged
           content:
             application/json:
               schema:
@@ -18189,6 +18711,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/TerminalNotActive'
         default:
           $ref: '#/components/responses/Error'
   /terminals/{id}/orders/{ticket}/modify:
@@ -18222,6 +18746,15 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: 'state_error - details.reason target_not_read: under a billing hold the target
+            is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active
+            - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing
+            was sent; not retryable unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /terminals/{id}/positions/{ticket}/modify:
@@ -18254,6 +18787,15 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: 'state_error - details.reason target_not_read: under a billing hold the target
+            is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active
+            - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing
+            was sent; not retryable unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /terminals/{id}/positions/{ticket}/close:
@@ -18277,6 +18819,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/TerminalNotActive'
         default:
           $ref: '#/components/responses/Error'
   /terminals/{id}/positions/{ticket}/close-partial:
@@ -18300,6 +18844,17 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '402':
+          $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: 'state_error - details.reason target_not_read: under a billing hold the position
+            is not read yet, so the volume cannot be checked; retry after Retry-After, or close the position
+            in full, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED
+            (details.state), so nothing was sent; not retryable unchanged'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /terminals/{id}/positions/{ticket}/close-by:
@@ -18323,6 +18878,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/TerminalNotActive'
         default:
           $ref: '#/components/responses/Error'
   /terminals/{id}/positions/{ticket}/trailing-stop:
@@ -18365,6 +18922,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/CommandAccepted'
+        '409':
+          $ref: '#/components/responses/BillingStopped'
         default:
           $ref: '#/components/responses/Error'
   /commands/{id}:
@@ -18523,14 +19082,15 @@ paths:
       tags:
       - account
       operationId: getSpread
-      summary: The user's own spread per instrument, read from the user's terminal (a shared feed cannot
-        serve it)
+      summary: The user's own spread per instrument, read from the user's own terminals (a shared feed
+        cannot serve it)
       description: 'The last tick of every instrument this terminal streams, as the tenant''s own terminals
-        on this server reported it. Nothing is sent to the cell, and a tick report arrives about once
-        a minute, so read `age_s`: for a price now, read the symbol''s quote or subscribe to `md`. An
-        instrument with no tick yet is left out, so the list can be shorter than the terminal''s instruments
-        and is empty for a terminal that streams none. Only an ACTIVE terminal answers: any other state
-        is 409 `state_error` with `details.state`.'
+        on this server reported it: the newest tick wins, so it may come from another of your terminals
+        on the same server, or another account type, rather than this one. Nothing is sent to the cell,
+        and a tick report arrives about once a minute, so read `age_s`: for a price now, read the symbol''s
+        quote or subscribe to `md`. An instrument with no tick yet is left out, so the list can be shorter
+        than the terminal''s instruments and is empty for a terminal that streams none. Only an ACTIVE
+        terminal answers: any other state is 409 `state_error` with `details.state`.'
       x-scope: acct:read
       responses:
         '200':
@@ -19272,6 +19832,61 @@ paths:
                 $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
+  /billing/profiles/{id}/entitlements:
+    parameters:
+    - $ref: '#/components/parameters/pathId'
+    get:
+      tags:
+      - billing
+      operationId: getBillingProfileEntitlements
+      summary: What one billing profile is entitled to, its value, the plan default and where it comes
+        from
+      description: Read live. Holds no amount. Never refused for billing.
+      x-scope: billing:read
+      responses:
+        '200':
+          description: the entitlements
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingProfileEntitlements'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        default:
+          $ref: '#/components/responses/Error'
+  /billing/profiles/{id}/account-steps:
+    parameters:
+    - $ref: '#/components/parameters/pathId'
+    get:
+      tags:
+      - billing
+      operationId: listBillingAccountSteps
+      summary: The accounts of one billing profile and the step each is at in a stop or a return after
+        payment
+      description: Read live. Every account of the profile, held or not. Never refused for billing.
+      x-scope: billing:read
+      parameters:
+      - $ref: '#/components/parameters/cursor'
+      - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: the accounts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingAccountStepPage'
+        '404':
+          description: not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        default:
+          $ref: '#/components/responses/Error'
   /billing/profiles/{id}/forecast:
     parameters:
     - $ref: '#/components/parameters/pathId'
@@ -19802,8 +20417,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RiskPolicy'
-        '402':
-          $ref: '#/components/responses/BillingPaymentRequired'
         default:
           $ref: '#/components/responses/Error'
   /risk/policies/{id}:
@@ -20057,6 +20670,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RiskAccount'
+        '402':
+          $ref: '#/components/responses/BillingCoolOffRefused'
         default:
           $ref: '#/components/responses/Error'
   /risk/accounts/{id}/clear:
@@ -20858,7 +21473,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/CopyLeader'
         '409':
-          description: conflict - account_already_leads; quota_exceeded - plan_limit (details.limit)
+          description: conflict - account_already_leads; quota_exceeded - plan_limit (details.limit);
+            terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence
+            version the organisation has not accepted, until its owner accepts it (details.documents)
           content:
             application/json:
               schema:
@@ -20922,6 +21539,13 @@ paths:
                 $ref: '#/components/schemas/CopyLeader'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/leaders/{id}/pause:
@@ -20971,6 +21595,13 @@ paths:
                 $ref: '#/components/schemas/CopyLeader'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/leaders/{id}/retire:
@@ -21058,8 +21689,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/CopySignalAccepted'
         '409':
-          description: state_error - leader_not_external, or the leader is paused (an open) or retired;
-            conflict - signal_id_reused; quota_exceeded - plan_limit
+          description: 'state_error - leader_not_external, or the leader is paused (an open) or retired;
+            conflict - signal_id_reused; quota_exceeded - plan_limit; terms_not_accepted - past the legal
+            grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not
+            accepted, until its owner accepts it (details.documents) (an open only: a close is always
+            taken)'
           content:
             application/json:
               schema:
@@ -21179,7 +21813,9 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: conflict - already_following; state_error - the leader is retired; quota_exceeded
-            - plan_limit (details.limit)
+            - plan_limit (details.limit); terms_not_accepted - past the legal grace period of a Terms
+            of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner
+            accepts it (details.documents)
           content:
             application/json:
               schema:
@@ -21289,6 +21925,13 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/followers/{id}/pause:
@@ -21347,6 +21990,13 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/followers/{id}/resync:
@@ -21574,6 +22224,13 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/log:
@@ -21926,6 +22583,13 @@ paths:
                 $ref: '#/components/schemas/CopyGroup'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/groups/{id}/followers:
@@ -21956,6 +22620,13 @@ paths:
                 $ref: '#/components/schemas/CopyGroupMembersResult'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/groups/{id}/followers/remove:
@@ -21966,8 +22637,11 @@ paths:
       - copy
       operationId: removeCopyGroupFollowers
       summary: Take followers out of the group; they keep following with their own mandates
-      description: A follower not in this group is answered unchanged. Its mandate and state are not changed;
-        the group's exposure cap and pause no longer apply to it
+      description: 'A follower not in this group is answered unchanged. Its mandate and state are not
+        changed; the group''s exposure cap and pause no longer apply to it. Past the legal grace period
+        of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, a removal
+        is refused 409 terms_not_accepted as an addition is: it would free the follower of the group''s
+        pause and cap. To stop a follower copying, pause it or unfollow, which are never held.'
       x-scope: copy:write
       parameters:
       - $ref: '#/components/parameters/idempotencyKey'
@@ -21984,6 +22658,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CopyGroupMembersResult'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/groups/{id}/pause:
@@ -22107,6 +22788,13 @@ paths:
                 $ref: '#/components/schemas/Error'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /copy/groups/{id}/resume:
@@ -22131,6 +22819,13 @@ paths:
                 $ref: '#/components/schemas/CopyGroup'
         '402':
           $ref: '#/components/responses/BillingPaymentRequired'
+        '409':
+          description: terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader
+            5 licence version the organisation has not accepted, until its owner accepts it (details.documents)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           $ref: '#/components/responses/Error'
   /stream:
@@ -22163,7 +22858,9 @@ paths:
         '4008': slow consumer — the client fell too far behind and was dropped
         '4009': lifetime reached (24 h); reconnect and resume
         '4029': too many connections for the tenant or for this key's cap (ws_conns, details.scope); an
-          error op with rate_limited came first. Close one, then reconnect after details.retry_after_s
+          error op with rate_limited came first. Close one, then reconnect after details.retry_after_s,
+          or too many refused signatures (auth_failures_per_min, details.scope address or key); reconnect,
+          correctly signed, after details.retry_after_s
       x-events:
       - account.connected
       - account.reauth_needed
@@ -22191,6 +22888,8 @@ paths:
       - md.quotes
       - md.subscription_degraded
       - md.subscription_recovered
+      - md.server_subscription_degraded
+      - md.server_subscription_recovered
       - maintenance.window_changed
       - risk.rule_warning
       - risk.rule_breached
@@ -22276,6 +22975,10 @@ paths:
           $ref: '#/components/schemas/MdSubscriptionDegraded'
         md.subscription_recovered:
           $ref: '#/components/schemas/MdSubscriptionRecovered'
+        md.server_subscription_degraded:
+          $ref: '#/components/schemas/MdServerSubscriptionDegraded'
+        md.server_subscription_recovered:
+          $ref: '#/components/schemas/MdServerSubscriptionRecovered'
         webhook.endpoint_paused:
           $ref: '#/components/schemas/WebhookEndpointPaused'
         webhook.endpoint_resumed:
@@ -22482,8 +23185,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '402':
-          $ref: '#/components/responses/BillingPaymentRequired'
         default:
           $ref: '#/components/responses/Error'
   /webhooks/{id}/test:

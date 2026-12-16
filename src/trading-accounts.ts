@@ -60,6 +60,8 @@ export type CtraderGrant = components["schemas"]["CtraderGrant"];
 /** A started grant: the consent link to send the trader to, and until when it works. */
 export type CtraderGrantStarted = components["schemas"]["CtraderGrantStarted"];
 /** What a grant lets MFX Hub do: `accounts` reads only, `trading` reads and trades. */
+/** The https origins a cTrader grant may send the trader back to, and whether they are enforced. */
+export type CtraderReturnOrigins = components["schemas"]["CtraderReturnOrigins"];
 export type GrantScope = components["schemas"]["CtraderGrantCreate"]["scope"];
 
 /** What {@link TradingAccounts.startCtraderGrant} takes. */
@@ -356,5 +358,44 @@ export class TradingAccounts {
       path: `/accounts/ctrader/grants/${id}`,
       idempotencyKey: idempotencyKey(options.idempotencyKey),
     })) as CtraderGrant;
+  }
+
+  /**
+   * The https origins a cTrader grant may send the trader back to, like an OAuth client's
+   * redirect URIs (`acct:read`). `enforced` is true once the list is not empty: a grant's
+   * `returnUrl` is then checked against it.
+   */
+  async ctraderReturnOrigins(): Promise<CtraderReturnOrigins> {
+    return (await this.#client.read({
+      method: "GET",
+      path: "/accounts/ctrader/return-origins",
+    })) as CtraderReturnOrigins;
+  }
+
+  /**
+   * Replace the whole list of return origins; an empty list removes them all (`term:write`). Each
+   * is a scheme and host, and a port when it is not 443, with no path, query or fragment
+   * (`https://app.example.com`). The platform lower-cases the host, drops `:443`, removes
+   * duplicates and answers the list sorted, so what comes back may differ in form from what was
+   * sent. An origin that does not match is a `ValidationError` naming its index, and nothing is
+   * replaced. Once the list is not empty, a grant whose `returnUrl` has another origin is refused
+   * with `details.reason` `return_url_unregistered`. At most 20 origins. Sent once and never
+   * retried.
+   */
+  async setCtraderReturnOrigins(
+    origins: readonly string[],
+    options: Keyed,
+  ): Promise<CtraderReturnOrigins> {
+    const key = idempotencyKey(options.idempotencyKey);
+    if (!Array.isArray(origins) || origins.some((o: unknown) => typeof o !== "string")) {
+      throw new TypeError("origins is an array of https origin strings");
+    }
+    if (origins.length > 20) throw new RangeError("at most 20 return origins");
+    return (await this.#client.write({
+      method: "PUT",
+      path: "/accounts/ctrader/return-origins",
+      body: { origins: origins.map(String) },
+      idempotencyKey: key,
+    })) as CtraderReturnOrigins;
   }
 }

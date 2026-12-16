@@ -1,6 +1,6 @@
 {
   "name": "@mfxhub/sdk",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Typed TypeScript client for the MFX Hub API: hosted trading terminals, market data, execution and a live event stream",
   "license": "Apache-2.0",
   "type": "module",
@@ -49,7 +49,7 @@
     "check:gen": "node tools/check-generated.mjs"
   },
   "dependencies": {
-    "ws": "^8.22.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

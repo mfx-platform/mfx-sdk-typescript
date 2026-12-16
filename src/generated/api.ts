@@ -1161,8 +1161,8 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * The user's own spread per instrument, read from the user's terminal (a shared feed cannot serve it)
-     * @description The last tick of every instrument this terminal streams, as the tenant's own terminals on this server reported it. Nothing is sent to the cell, and a tick report arrives about once a minute, so read `age_s`: for a price now, read the symbol's quote or subscribe to `md`. An instrument with no tick yet is left out, so the list can be shorter than the terminal's instruments and is empty for a terminal that streams none. Only an ACTIVE terminal answers: any other state is 409 `state_error` with `details.state`.
+     * The user's own spread per instrument, read from the user's own terminals (a shared feed cannot serve it)
+     * @description The last tick of every instrument this terminal streams, as the tenant's own terminals on this server reported it: the newest tick wins, so it may come from another of your terminals on the same server, or another account type, rather than this one. Nothing is sent to the cell, and a tick report arrives about once a minute, so read `age_s`: for a price now, read the symbol's quote or subscribe to `md`. An instrument with no tick yet is left out, so the list can be shorter than the terminal's instruments and is empty for a terminal that streams none. Only an ACTIVE terminal answers: any other state is 409 `state_error` with `details.state`.
      */
     get: operations["getSpread"];
     put?: never;
@@ -1574,6 +1574,50 @@ export interface paths {
     };
     /** One billing profile, with its balance, today's daily charge, month to date and standing */
     get: operations["getBillingProfile"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/billing/profiles/{id}/entitlements": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["pathId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * What one billing profile is entitled to, its value, the plan default and where it comes from
+     * @description Read live. Holds no amount. Never refused for billing.
+     */
+    get: operations["getBillingProfileEntitlements"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/billing/profiles/{id}/account-steps": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["pathId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * The accounts of one billing profile and the step each is at in a stop or a return after payment
+     * @description Read live. Every account of the profile, held or not. Never refused for billing.
+     */
+    get: operations["listBillingAccountSteps"];
     put?: never;
     post?: never;
     delete?: never;
@@ -2930,7 +2974,7 @@ export interface paths {
     put?: never;
     /**
      * Take followers out of the group; they keep following with their own mandates
-     * @description A follower not in this group is answered unchanged. Its mandate and state are not changed; the group's exposure cap and pause no longer apply to it
+     * @description A follower not in this group is answered unchanged. Its mandate and state are not changed; the group's exposure cap and pause no longer apply to it. Past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, a removal is refused 409 terms_not_accepted as an addition is: it would free the follower of the group's pause and cap. To stop a follower copying, pause it or unfollow, which are never held.
      */
     post: operations["removeCopyGroupFollowers"];
     delete?: never;
@@ -3389,7 +3433,7 @@ export interface components {
        * @description The bulk action it is an item of; null for an operation asked on its own
        */
       bulk_action_id?: string | null;
-      /** @description key:<key id>, admin.<email> for an operator, system.healing for an automatic recovery step, or system.maintenance for a maintenance window's restart */
+      /** @description Who asked, by kind: key:<key id>, operator for an operation an operator asked (a tenant's read never carries the operator's name or email; the console's read keeps the whole value, admin.<email>), system.healing for an automatic recovery step, or system.maintenance for a maintenance window's restart */
       requested_by: string;
       reason: string;
       /** @description True when the terminal would not close and its job was stopped; null until the cell says */
@@ -3723,6 +3767,8 @@ export interface components {
          */
         role: "writer" | "standby" | null;
       }[];
+      /** @description ISO 4217 code, for example USD, EUR or USC. From the account's own profile once the terminal (or cTrader connector) has read it; null before */
+      currency?: string | null;
       /**
        * @description Whether MFX Hub has braked this venue for you. SUSPENDED: new orders and anything adding risk are refused 403 venue_suspended; closing, cancelling and tightening protection still work. DISABLED: every trading call is refused; reads work
        * @enum {string}
@@ -3907,7 +3953,7 @@ export interface components {
       duplicate: boolean;
       /**
        * Format: date-time
-       * @description After this the command is EXPIRED and never executes: a cell refuses an envelope past it, and a command still on the platform is swept EXPIRED. It is the command's deadline to reach the broker, not a pending order's own `expires_at`. Set from the moment the command is accepted, by kind: 10 s for every execution kind (order_place, order_cancel, order_modify, position_modify, position_close, position_close_partial, position_close_by, trailing_stop_set, trailing_stop_clear), 30 s for risk_sync; an order_place may ask for 1 s to 60 s instead with `expires_in_ms`
+       * @description After this the command is EXPIRED and never executes: a cell refuses an envelope past it, and a command still on the platform is swept EXPIRED. It is the command's deadline to reach the broker, not a pending order's own `expires_at`. Set from the moment the command is accepted, by kind: 10 s for every execution kind (order_place, order_cancel, order_modify, position_modify, position_close, position_close_partial, position_close_by, trailing_stop_set, trailing_stop_clear), 30 s for risk_sync, and for the read kinds 5 s for symbol_quote and 10 s for each of candles_read, ticks_read, deals_read, symbols_read and journal_tail; an order_place may ask for 1 s to 60 s instead with `expires_in_ms`
        */
       expires_at?: string;
     };
@@ -4797,7 +4843,7 @@ export interface components {
       /** Format: uuid */
       terminal_id: string;
       /**
-       * @description What the command does. `risk_sync` is the platform's own: it hands the cell the version of the risk policy in force on the account. A tenant never sends one and may see one by its id
+       * @description What the command does. `risk_sync` is the platform's own: it hands the cell the version of the risk policy in force on the account. A tenant never sends one and may see one by its id. The last six are read-only and change nothing at the broker: `symbol_quote` is the price read for one symbol (GET /brokers/{id}/symbols/{symbol}/quote), `candles_read` the bars read for a window, `ticks_read` the ticks read forward from a moment, `deals_read` the deal history read for a window, `symbols_read` what one account can trade, `journal_tail` the terminal's journal lines (GET /v1/terminals/{id}/journal). Each is sent by its own read route, which waits for the answer; the command stays readable by its id
        * @enum {string}
        */
       kind:
@@ -4810,7 +4856,13 @@ export interface components {
         | "position_close_by"
         | "trailing_stop_set"
         | "trailing_stop_clear"
-        | "risk_sync";
+        | "risk_sync"
+        | "symbol_quote"
+        | "candles_read"
+        | "ticks_read"
+        | "deals_read"
+        | "symbols_read"
+        | "journal_tail";
       state: components["schemas"]["CommandState"];
       final: boolean;
       /** Format: date-time */
@@ -4819,7 +4871,7 @@ export interface components {
       updated_at: string;
       /**
        * Format: date-time
-       * @description After this the command is EXPIRED and never executes: a cell refuses an envelope past it, and a command still on the platform is swept EXPIRED. It is the command's deadline to reach the broker, not a pending order's own `expires_at`. Set from the moment the command is accepted, by kind: 10 s for every execution kind (order_place, order_cancel, order_modify, position_modify, position_close, position_close_partial, position_close_by, trailing_stop_set, trailing_stop_clear), 30 s for risk_sync; an order_place may ask for 1 s to 60 s instead with `expires_in_ms`
+       * @description After this the command is EXPIRED and never executes: a cell refuses an envelope past it, and a command still on the platform is swept EXPIRED. It is the command's deadline to reach the broker, not a pending order's own `expires_at`. Set from the moment the command is accepted, by kind: 10 s for every execution kind (order_place, order_cancel, order_modify, position_modify, position_close, position_close_partial, position_close_by, trailing_stop_set, trailing_stop_clear), 30 s for risk_sync, and for the read kinds 5 s for symbol_quote and 10 s for each of candles_read, ticks_read, deals_read, symbols_read and journal_tail; an order_place may ask for 1 s to 60 s instead with `expires_in_ms`
        */
       expires_at?: string | null;
       /** @description Null until the command has an outcome */
@@ -5204,7 +5256,7 @@ export interface components {
       /** @description When the host of the terminal that read the tick sent it to the platform: seconds since 1970 UTC with milliseconds, as text */
       source_sent_at?: string;
     };
-    /** @description `data` of an `md.book` message on `book:{server_id}:{symbol}`: the symbol's whole order book as one of the tenant's terminals read it, best price first on each side. Replace your book with every message. The terminal reads at its refresh rate and sends a book only when it differs from the last it sent, so two changes inside one read are one book. `seq` increases as on `md:`; a gap is a book that was superseded before it reached you. Not a reconstruction: MFX Hub builds no book from ticks or from several terminals. */
+    /** @description `data` of an `md.book` message on `book:{server_id}:{symbol}`: the symbol's whole order book as one of the tenant's terminals read it, best price first on each side. Replace your book with every message. The terminal reads at its refresh rate and sends a book only when it differs from the last it sent, so two changes inside one read are one book. `seq` increases as on `md:`: it is the stream entry id (`ms * 1000 + n`), not a count, so a gap is normal and does not show a book that was lost or superseded; only `account:` counts one by one. Not a reconstruction: MFX Hub builds no book from ticks or from several terminals. */
     BookMessage: {
       /** @description The payload's version; 1 */
       schema_version: string;
@@ -5379,7 +5431,10 @@ export interface components {
       id: string;
       code: string;
       display_name: string;
-      /** @enum {string} */
+      /**
+       * @description Whether you can put a new terminal on this broker. `active`: yes. `suspended` and `retired`: the broker is still listed, but a new terminal for it is refused 422, "this broker is not supported". This is the broker as a whole; whether MFX uses one of its servers is that server's `enabled`.
+       * @enum {string}
+       */
       status: "pending" | "active" | "suspended" | "retired";
       /** @description The symbol variant this broker's accounts use by default; empty for plain names */
       symbol_suffix?: string;
@@ -5417,9 +5472,13 @@ export interface components {
       /** @enum {string} */
       os: "windows" | "linux";
       region: string;
+      /** @description The region where this farm's standby and warm cells are meant to sit. `null` means the farm's own `region`; it is always present in a response, `null` when none is set. */
       ha_region?: string | null;
       usages: ("quote_streaming" | "account_read" | "order_execution")[];
-      /** @enum {string} */
+      /**
+       * @description How much spare warm capacity the farm keeps. `n_plus_1` and `active_active`: at least one spare warm cell is kept. `none`: the farm sets no spare of its own. The platform treats `n_plus_1` and `active_active` alike at farm level. A terminal's own redundancy is a separate setting with different values.
+       * @enum {string}
+       */
       redundancy: "none" | "n_plus_1" | "active_active";
       /**
        * @description The default and fastest refresh rate for terminals on this farm
@@ -5432,7 +5491,10 @@ export interface components {
       depth_max?: number;
       /** @description Whether a terminal on this farm may run your own expert advisor. A terminal you create without naming a farm is never placed on such a farm: name it */
       customer_code?: boolean;
-      /** @enum {string} */
+      /**
+       * @description Whether a new terminal can be placed on the farm. `draft`: the farm has no cell yet and takes none. `provisioning` and `active`: it takes new terminals. `disabled`: the platform operator has shut the farm to tenants; its cells keep running, but nothing new is placed on it and a command or credential change for a terminal already on it is refused 403 `farm_disabled`. `suspended`: every cell is off and no terminal on it is live; nothing new is placed on it until it resumes. `retired`: the farm is gone and is no longer listed. A farm that is not taking terminals refuses a new one with 409.
+       * @enum {string}
+       */
       status:
         "draft" | "provisioning" | "active" | "disabled" | "suspended" | "draining" | "retired";
     };
@@ -5480,7 +5542,7 @@ export interface components {
         observed_at?: string;
       } | null;
     };
-    /** @description One instrument's spread as the tenant's own terminal sees it. A shared feed cannot answer this: the spread a user trades against is the one their broker gives *their* account, so it is read from their terminal and carries `age_s` — a spread is never returned without saying how old it is, because a stale spread reads as a live one and is acted on. */
+    /** @description One instrument's spread as the tenant's own terminals see it. A shared feed cannot answer this: the spread a user trades against is the one their broker gives *their* account, so it is the last tick one of the tenant's own terminals on the same server reported, not necessarily the terminal asked about, and it carries `age_s` — a spread is never returned without saying how old it is, because a stale spread reads as a live one and is acted on. */
     Spread: {
       symbol: string;
       /** @description decimal as a string */
@@ -5705,10 +5767,25 @@ export interface components {
       /** @enum {integer} */
       interval_ms: 200 | 250 | 500 | 1000 | 2000 | 3000 | 4000 | 5000;
       /**
-       * @description `pending` until the platform has written the first quote for its channel, then `streaming`
+       * @description `pending` until the platform has written the first quote for its channel, then `streaming`. `degraded` when the whole server's quotes cannot arrive or should be arriving and are not (`degraded_reason`); its channel stays granted
        * @enum {string}
        */
-      state: "pending" | "streaming";
+      state: "pending" | "streaming" | "degraded";
+      /**
+       * @description Why the subscription is `degraded`; null in every other state. The words are a per-symbol subscription's (`MdSubscription.degraded_reason`), read for the server as a whole. `terminal_disconnected`: you have no ACTIVE terminal on the server and no report of any of its symbols has arrived for the unknown window. `report_stale`: a terminal is ACTIVE and still none has arrived. `no_ticks_in_session`: at least three of the symbols your terminals read there are trading by their own hours (all of them where fewer than three have known hours) and none of the symbols has ticked for the silence window; it recovers on two reports in a row that each bring a newer tick, or when fewer are trading. One silent symbol among ticking ones is not a degradation: read the quote's `broker_ts`, the symbol's status, or hold that symbol's own subscription.
+       * @enum {string|null}
+       */
+      degraded_reason?: "terminal_disconnected" | "report_stale" | "no_ticks_in_session" | null;
+      /**
+       * Format: date-time
+       * @description When it became degraded; null in every other state
+       */
+      degraded_since?: string | null;
+      /**
+       * @description Whose cause the degradation is; null in every other state. `platform` for the two terminal reasons; for `no_ticks_in_session`, `platform` when another terminal on the server ticked one of those symbols inside the window and `broker` when none did
+       * @enum {string|null}
+       */
+      degraded_cause?: "broker" | "platform" | null;
       /** @description How many symbols the platform holds a quote for on this server now; null when it cannot tell */
       symbols?: number | null;
       /** Format: date-time */
@@ -5918,6 +5995,56 @@ export interface components {
       /**
        * Format: date-time
        * @description Absent when the symbol has not ticked
+       */
+      last_tick_at?: string;
+    };
+    /** @description `data` of an `md.server_subscription_degraded` message on the `events` channel: sent once when a server subscription becomes degraded, whatever the cause. It names the server and no symbol: the whole server's quotes are not arriving. A reason or a cause that gives way to another while it stays degraded sends nothing; read the subscription for the reason and the cause that hold now. A symbol's own silence is told by that symbol's subscription (`md.subscription_degraded`). */
+    MdServerSubscriptionDegraded: {
+      schema_version: string;
+      /** Format: uuid */
+      subscription_id: string;
+      /** Format: uuid */
+      broker_id: string;
+      /** Format: uuid */
+      server_id: string;
+      /** @enum {string} */
+      reason: "terminal_disconnected" | "report_stale" | "no_ticks_in_session";
+      /**
+       * @description Whose cause it is, as the subscription's `degraded_cause`; on a recovery, the cause it recovered from. Sent whatever the cause
+       * @enum {string}
+       */
+      cause: "broker" | "platform";
+      /** Format: date-time */
+      since: string;
+      /**
+       * Format: date-time
+       * @description The newest tick among the symbols your terminals on the server read; absent when none has ticked
+       */
+      last_tick_at?: string;
+    };
+    /** @description `data` of an `md.server_subscription_recovered` message on the `events` channel: sent once when a degraded server subscription is delivering again. `reason` is what it recovered from and `since` when it had become degraded. */
+    MdServerSubscriptionRecovered: {
+      schema_version: string;
+      /** Format: uuid */
+      subscription_id: string;
+      /** Format: uuid */
+      broker_id: string;
+      /** Format: uuid */
+      server_id: string;
+      /** @enum {string} */
+      reason: "terminal_disconnected" | "report_stale" | "no_ticks_in_session";
+      /**
+       * @description Whose cause it is, as the subscription's `degraded_cause`; on a recovery, the cause it recovered from. Sent whatever the cause
+       * @enum {string}
+       */
+      cause: "broker" | "platform";
+      /** Format: date-time */
+      since: string;
+      /** Format: date-time */
+      recovered_at: string;
+      /**
+       * Format: date-time
+       * @description Absent when no symbol of the server has ticked
        */
       last_tick_at?: string;
     };
@@ -6861,7 +6988,7 @@ export interface components {
        */
       accept_url: string;
     };
-    /** @description A limit as money in the account currency, or as a percentage of the rule's reference; exactly one */
+    /** @description A limit as money in the currency its rules state (currency on RiskRules or RiskChallengeRules), or as a percentage of the rule's reference; exactly one */
     RiskAmount: {
       amount?: string;
       pct?: string;
@@ -6957,6 +7084,8 @@ export interface components {
       loss_at_stops?: components["schemas"]["RiskLossAtStops"];
       schedule?: components["schemas"]["RiskSchedule"];
       profile?: components["schemas"]["RiskProfile"];
+      /** @description The ISO 4217 currency every money figure in these rules is in (a RiskAmount given as amount, drawdown.initial, exposure.gross_limit, exposure.per_symbol_limit). Required when any money figure is present; may be absent or null when every figure is a percentage. An account whose currency differs is refused currency_mismatch, and one whose currency is not known yet currency_unknown, at activation. Never converted. A version saved before currencies were stated holds none, and keeps working as before: no account is checked against it */
+      currency?: string | null;
     };
     RiskReset: {
       /** @description broker (midnight on the broker's clock) or an IANA zone with its daylight saving */
@@ -7035,8 +7164,10 @@ export interface components {
         account_id: string;
         /** @enum {string} */
         outcome: "done" | "unchanged" | "refused";
-        /** @description Why it was refused, as an error code: risk_override_required, not_found, quota_exceeded, drawdown_peak_held (the version's trailing drawdown measures its peak on another basis than the peak this account holds), billing_payment_required (a payment is missing and this account holds no open position or pending order, so the add-on is not switched on; an account with open exposure is not refused for billing) */
+        /** @description Why it was refused, as an error code: risk_override_required, not_found, quota_exceeded, drawdown_peak_held (the version's trailing drawdown measures its peak on another basis than the peak this account holds), billing_payment_required (a payment is missing and this account holds no open position or pending order, so the add-on is not switched on; an account with open exposure is not refused for billing); currency_mismatch (the rules state a currency and the account's is another, named in currency), currency_unknown (the rules state a currency and the account's profile has not been reported yet) */
         reason: string | null;
+        /** @description With currency_mismatch: the account's own currency. Absent or null otherwise */
+        currency?: string | null;
       }[];
     };
     RiskReason: {
@@ -7062,10 +7193,10 @@ export interface components {
       broker_held: components["schemas"]["RiskCoverageKind"];
       managed_actions: components["schemas"]["RiskCoverageKind"];
       /**
-       * @description Which reads the rules are evaluated on: the cell's monitor, or the platform's copy of the account reads
+       * @description Where the account's rules are evaluated: `terminal`, beside the account's terminal on every read; `platform`, by the platform on its copy of the account reads (monitoring then reads `degraded`). Null when the account has no rules or nothing has been evaluated yet. `cell` and `ingest` are deprecated and no longer sent: they are the earlier names of `terminal` and `platform`, listed only so that a client built on an earlier release still reads the answer, and they are removed in a later release. A client should read `terminal` and `platform` and never fail on a value it does not know.
        * @enum {string|null}
        */
-      detector: "cell" | "ingest" | null;
+      detector: "terminal" | "platform" | "cell" | "ingest" | null;
     };
     RiskDailyLossFigure: {
       used: string | null;
@@ -7480,6 +7611,8 @@ export interface components {
       clock: string;
       period_kinds: components["schemas"]["RiskPeriodKind"][];
       on_fail: components["schemas"]["RiskActions"];
+      /** @description The ISO 4217 currency every money figure in these rules is in (the daily loss, the drawdown or the profit target given as amount). Required when any money figure is present; may be absent or null when every figure is a percentage. An account whose currency differs is refused currency_mismatch, and one whose currency is not known yet currency_unknown, at enrolment. Never converted. A version saved before currencies were stated holds none, and keeps working as before: no account is checked against it */
+      currency?: string | null;
     };
     RiskChallengeCreate: {
       name: string;
@@ -9059,7 +9192,7 @@ export interface components {
      * @example 184.20
      */
     BillingUsd: string;
-    /** @description What stops on the suspension date: the MT5 terminals disabled and the cTrader connections stopped, and the accounts they serve */
+    /** @description What stops on the suspension date: the MT5 terminals and the cTrader connections, and the accounts they serve */
     BillingAffects: {
       mt5_terminals: number;
       ctrader_connections: number;
@@ -9071,7 +9204,74 @@ export interface components {
         venue: "mt5" | "ctrader";
       }[];
     };
-    /** @description Where a billing profile stands on payment. `ok`: nothing is due. `notice`: a prepaid balance will last fewer days than the notice setting, or an invoice is due within it. `reminder`: the balance is used up or the invoice is past due; `suspends_at` is the first suspended moment and `pay_by` the last moment a payment avoids it, and requests that add something billed are refused with 402 `billing_payment_required`. `suspended`: the profile's MT5 terminals are disabled and its cTrader connections stopped, nothing deleted, and suspended days are not billed. Paying releases them. */
+    /** @description The days from payment stopping to the accounts stopping, and where the number comes from: a signed agreement wins, then an override MFX Hub set for this customer, then the plan */
+    BillingCooldown: {
+      /** @description 0: payment stops and the accounts stop at the same moment */
+      days: number;
+      /** @enum {string} */
+      from: "agreement" | "override" | "plan";
+      /**
+       * Format: date-time
+       * @description When the agreement's term or the override ends; null for the plan's value
+       */
+      until: string | null;
+      plan_default_days: number;
+    };
+    /** @description What a billing profile is entitled to, with where each value comes from. Standard and Enterprise alike; no amount */
+    BillingProfileEntitlements: {
+      /** Format: uuid */
+      billing_profile_id: string;
+      plan: string;
+      cooldown: components["schemas"]["BillingCooldown"];
+      items: {
+        entitlement_key: string;
+        name: string;
+        /** @description Your value */
+        enabled: boolean;
+        /** @description Your limit, where it has one */
+        limit: number | null;
+        plan_default: {
+          enabled: boolean;
+          limit: number | null;
+        };
+        /** @enum {string} */
+        from: "agreement" | "override" | "plan";
+        /**
+         * Format: date-time
+         * @description When the agreement's line or the override ends
+         */
+        until: string | null;
+      }[];
+    };
+    /** @description Where one account is in the stop, or in the return after payment */
+    BillingAccountStep: {
+      /** Format: uuid */
+      account_id: string;
+      name: string;
+      /** @enum {string} */
+      venue: "mt5" | "ctrader";
+      /**
+       * @description The return goes starting, reconciling, resuming, running; no step is skipped and no time is promised
+       * @enum {string}
+       */
+      step: "running" | "stopping" | "stopped" | "starting" | "reconciling" | "resuming";
+      /**
+       * Format: date-time
+       * @description When the step began; null for an account never held
+       */
+      entered_at: string | null;
+      /** @description What the step waits for once it is overdue; null when it is not. Values may be added; treat one you do not know as platform_check. `login`: the login queue. `login_failed`: the broker refused the login. `machine_not_started`: retried, and our team is alerted. `customer_start`: you stopped it, so you start it. `operator_resume`: suspended by MFX Hub, contact support. `reconcile_unproved`: positions and orders are not yet matched with the broker. `copy_set_unconfirmed`: copy trading is not yet confirmed back on. `platform_check`: MFX Hub is checking. */
+      waiting_for: string | null;
+      /** @description True while MFX Hub risk protection and trailing stops do not act on the account */
+      risk_protection_held: boolean;
+    };
+    BillingAccountStepPage: {
+      items: components["schemas"]["BillingAccountStep"][];
+      next_cursor: string | null;
+      /** @description How many items are in this page; not a total */
+      returned?: number;
+    };
+    /** @description Where a billing profile stands on payment. `ok`: nothing is due. `notice`: a prepaid balance will last fewer days than the notice setting, or an invoice is due within it. `reminder`: the balance is used up or the invoice is past due; `suspends_at` is the first suspended moment and `pay_by` the last moment a payment avoids it, and requests that add something billed are refused with 402 `billing_payment_required`. `suspended`: from the suspension date, writes that add or continue billed service are refused with the same 402, and a day the profile spends wholly suspended is not billed. */
     BillingStanding: {
       /** @enum {string} */
       stage: "ok" | "notice" | "reminder" | "suspended";
@@ -9100,6 +9300,18 @@ export interface components {
        * @description MFX Hub has held the suspension until then; null when not held
        */
       held_until?: string | null;
+      /**
+       * Format: date-time
+       * @description When payment stopped: the final decline from every payment method of the profile, or the overdue moment of the invoice. A payment in flight, or a card processor that does not answer, is not a stop. Null before it. The stop time is `suspends_at`; with a cool-off of 0 the two are the same moment.
+       */
+      payment_stopped_at?: string | null;
+      /** @description The cool-off this profile has: the one that set `suspends_at` from the reminder on, else the one the next would have */
+      cooldown?: components["schemas"]["BillingCooldown"] | null;
+      /**
+       * Format: date-time
+       * @description Once suspended: when this profile closes if it is not paid, 30 days after the stop. Its accounts, their credentials and the machines and disks that are its own are then deleted; the organisation, its invoices and support stay. For a Default profile, which cannot close, the accounts, logins and machines are deleted and the profile stays suspended with its debt, and works again when paid. Null before the stop, and while the clock is paused by an MFX Hub hold, a legal hold, a term of the agreement, an operator suspending the customer, or a request made before the stop to close this profile and move its accounts to an open, paid profile (an operator is told; no account is moved by the unpaid closing). Money that arrives after the closing has started stays as credit on the closed profile; a refund is a support case.
+       */
+      closes_at?: string | null;
       /** @description Prepaid: whole days the balance covers at today's daily charge */
       covers_days?: number | null;
       /**
@@ -9174,6 +9386,8 @@ export interface components {
       pay_by: string;
       /** @description action.portal_path is the portal page that clears it; an SDK builds the link from the portal's address. action.amount_usd and action.invoice_id are present only for a caller with billing permission (an API key with billing:read, or a member with Billing: Read on this profile); for anyone else they are absent and the path names no invoice */
       action: components["schemas"]["BillingAction"];
+      /** @description The write still allowed: POSITION_CLOSE for a partial close above the position's volume, ORDER_CANCEL for a pending order whose expiry would be made later or removed */
+      hint?: string | null;
     };
     /** @description The error envelope of a 402 billing_payment_required, with its details */
     BillingPaymentRequiredError: {
@@ -9286,7 +9500,7 @@ export interface components {
       readonly invoice_due_notice_days?: number;
       /** @description Days past the due date an unpaid invoice moves its profile to the reminder; 0 is on the due date */
       readonly reminder_after_due_days?: number;
-      /** @description Days from the reminder to the suspension on this organisation's plan; 0 is the same day */
+      /** @description The plan's cool-off in days, the default; a profile's own, and where it comes from, is standing.cooldown. 0: payment stops and the accounts stop at the same moment */
       readonly cooldown_days?: number;
     };
     /**
@@ -10027,7 +10241,34 @@ export interface components {
         "application/json": components["schemas"]["Error"];
       };
     };
-    /** @description 402 `billing_payment_required`: a payment is missing on the billing profile the request falls under. At the reminder stage it comes only from a request that adds something billed (a new account, an add-on switched on). Once the stage is suspended it comes from writes that add or continue billed service on the tenant or the profile, such as orders, account changes and copy and risk settings; the operations that list this response are those writes. Writes that only cancel, close, retire, remove or pause are always allowed and never get it. A client maps it by its code, whatever the route. Not retryable unchanged: pay first. `details` names the tenant, the billing profile, the stage, the cause, since, the suspension date and the action. The amount and the invoice id are in the action only for a caller with billing permission. */
+    /** @description 402 `billing_payment_required`: a payment is missing on the billing profile, and this write is not a way out. The message is "A payment is missing on this billing profile. New trading calls are refused until it is paid. Closing and cancelling still work." Same code and details as every 402 `billing_payment_required`; pay, then send it again. */
+    BillingCoolOffRefused: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BillingPaymentRequiredError"];
+      };
+    };
+    /** @description 409 `state_error`, `details.reason` `billing_suspended`: the account was stopped because a payment is missing and its terminal is undeployed, so the request cannot reach the broker and nothing was sent. `details.state` is the account's lifecycle state. Not retryable: manage the position at your broker, and pay to have the terminal redeployed (expert advisors, copy trading and trailing stops then stay off until you turn them on). */
+    BillingStopped: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description 409 `state_error`, `details.reason` `terminal_not_active`: the terminal is in a state that runs no trading command (PARKED, DRAINING, DRAINED, RETIRED or FAILED), so nothing was sent. `details.state` names it. Not retryable unchanged: act when the terminal's state allows it. */
+    TerminalNotActive: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Error"];
+      };
+    };
+    /** @description 402 `billing_payment_required`: a payment is missing on the billing profile the request falls under. It comes from a request that adds something billed (a new account, an add-on switched on) and from an order or a change that would open or widen exposure: a new order (a reversal on a netting account included), an amend of a pending order that moves its entry or its second price or makes its expiry later or removes it, a change that widens or removes a stop on a position or a pending order, setting a trailing stop, or a partial close above the position's volume. Writes that only cancel, close, close by, close part of a position up to its volume, tighten or add a stop, change a take profit, bring a pending order's expiry earlier, clear a trailing stop, retire, remove or pause never get it. Once the stage is suspended it also comes from a write that continues billed service, such as a market-data subscription. A change the platform cannot judge yet, because the position or the pending order is not read, is 409 `state_error` with details.reason `target_not_read` and Retry-After, retryable, never this 402. A client maps it by its code, whatever the route. Not retryable unchanged: pay first. `details` names the tenant, the billing profile, the stage, the cause, since, the suspension date, the last moment a payment avoids it and the action. The amount and the invoice id are in the action only for a caller with billing permission. */
     BillingPaymentRequired: {
       headers: {
         [name: string]: unknown;
@@ -10044,7 +10285,7 @@ export interface components {
     ticket: number;
     cursor: string;
     limit: number;
-    /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+    /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
     idempotencyKey: string;
     pathId: string;
   };
@@ -10283,7 +10524,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10424,7 +10665,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10449,7 +10690,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description tenant or farm suspended, or the account has no runner that can take commands (StateError) */
+      /** @description tenant or farm suspended, or the account has no runner that can take commands (StateError), or state_error with details.reason terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
       409: {
         headers: {
           [name: string]: unknown;
@@ -10474,7 +10715,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10486,6 +10727,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["TerminalNotActive"];
       default: components["responses"]["Error"];
     };
   };
@@ -10493,7 +10735,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10510,6 +10752,15 @@ export interface operations {
     responses: {
       202: components["responses"]["CommandAccepted"];
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description state_error - details.reason target_not_read: under a billing hold the target is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description risk_refused - the entry breaks a Risk Management rule in force on the account; nothing was sent to the broker. details: reason, rule, policy_id, version, used, limit, would_be */
       422: {
         headers: {
@@ -10526,7 +10777,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10543,6 +10794,15 @@ export interface operations {
     responses: {
       202: components["responses"]["CommandAccepted"];
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description state_error - details.reason target_not_read: under a billing hold the target is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description risk_refused - the entry breaks a Risk Management rule in force on the account; nothing was sent to the broker. details: reason, rule, policy_id, version, used, limit, would_be */
       422: {
         headers: {
@@ -10559,7 +10819,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10575,6 +10835,7 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["TerminalNotActive"];
       default: components["responses"]["Error"];
     };
   };
@@ -10582,7 +10843,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10598,6 +10859,16 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["CommandAccepted"];
+      402: components["responses"]["BillingPaymentRequired"];
+      /** @description state_error - details.reason target_not_read: under a billing hold the position is not read yet, so the volume cannot be checked; retry after Retry-After, or close the position in full, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -10605,7 +10876,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10621,6 +10892,7 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["TerminalNotActive"];
       default: components["responses"]["Error"];
     };
   };
@@ -10628,7 +10900,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10661,7 +10933,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10673,7 +10945,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       202: components["responses"]["CommandAccepted"];
-      /** @description state_error with details.reason not_on_this_venue - a cTrader account */
+      /** @description state_error with details.reason not_on_this_venue - a cTrader account, or billing_suspended - the account was stopped because a payment is missing and its terminal is undeployed, so nothing was sent (not retryable; manage the position at your broker) */
       409: {
         headers: {
           [name: string]: unknown;
@@ -10689,7 +10961,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -10750,7 +11022,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10797,7 +11069,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -10818,6 +11090,7 @@ export interface operations {
           "application/json": components["schemas"]["CtraderReturnOrigins"];
         };
       };
+      402: components["responses"]["BillingCoolOffRefused"];
       default: components["responses"]["Error"];
     };
   };
@@ -10825,7 +11098,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -10896,7 +11169,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -10945,7 +11218,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -10974,7 +11247,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -11025,7 +11298,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11074,7 +11347,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11100,7 +11373,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11193,7 +11466,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11244,7 +11517,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11274,7 +11547,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11305,7 +11578,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11332,7 +11605,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11363,7 +11636,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11399,7 +11672,7 @@ export interface operations {
         confirm_open_positions?: boolean;
       };
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11476,7 +11749,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11531,7 +11804,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11567,7 +11840,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11614,7 +11887,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11639,7 +11912,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description tenant or farm suspended (StateError) */
+      /** @description tenant or farm suspended (StateError), or state_error with details.reason terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
       409: {
         headers: {
           [name: string]: unknown;
@@ -11664,7 +11937,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11676,6 +11949,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["TerminalNotActive"];
       default: components["responses"]["Error"];
     };
   };
@@ -11683,7 +11957,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11700,6 +11974,15 @@ export interface operations {
     responses: {
       202: components["responses"]["CommandAccepted"];
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description state_error - details.reason target_not_read: under a billing hold the target is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description risk_refused - the entry breaks a Risk Management rule in force on the account; nothing was sent to the broker. details: reason, rule, policy_id, version, used, limit, would_be */
       422: {
         headers: {
@@ -11716,7 +11999,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11733,6 +12016,15 @@ export interface operations {
     responses: {
       202: components["responses"]["CommandAccepted"];
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description state_error - details.reason target_not_read: under a billing hold the target is not read yet, so the change cannot be judged; retry after Retry-After, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description risk_refused - the entry breaks a Risk Management rule in force on the account; nothing was sent to the broker. details: reason, rule, policy_id, version, used, limit, would_be */
       422: {
         headers: {
@@ -11749,7 +12041,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11765,6 +12057,7 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["TerminalNotActive"];
       default: components["responses"]["Error"];
     };
   };
@@ -11772,7 +12065,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11788,6 +12081,16 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["CommandAccepted"];
+      402: components["responses"]["BillingPaymentRequired"];
+      /** @description state_error - details.reason target_not_read: under a billing hold the position is not read yet, so the volume cannot be checked; retry after Retry-After, or close the position in full, or terminal_not_active - the terminal is PARKED, DRAINING, DRAINED, RETIRED or FAILED (details.state), so nothing was sent; not retryable unchanged */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -11795,7 +12098,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11811,6 +12114,7 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["TerminalNotActive"];
       default: components["responses"]["Error"];
     };
   };
@@ -11818,7 +12122,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11842,7 +12146,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -11854,6 +12158,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       202: components["responses"]["CommandAccepted"];
+      409: components["responses"]["BillingStopped"];
       default: components["responses"]["Error"];
     };
   };
@@ -12279,7 +12584,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -12308,7 +12613,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -12356,7 +12661,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -12388,7 +12693,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -12641,6 +12946,73 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  getBillingProfileEntitlements: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["pathId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description the entitlements */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BillingProfileEntitlements"];
+        };
+      };
+      /** @description not_found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  listBillingAccountSteps: {
+    parameters: {
+      query?: {
+        cursor?: components["parameters"]["cursor"];
+        limit?: components["parameters"]["limit"];
+      };
+      header?: never;
+      path: {
+        id: components["parameters"]["pathId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description the accounts */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BillingAccountStepPage"];
+        };
+      };
+      /** @description not_found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
   getBillingForecast: {
     parameters: {
       query?: {
@@ -12792,7 +13164,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -12871,7 +13243,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -12961,7 +13333,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13144,7 +13516,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -13165,7 +13537,6 @@ export interface operations {
           "application/json": components["schemas"]["RiskPolicy"];
         };
       };
-      402: components["responses"]["BillingPaymentRequired"];
       default: components["responses"]["Error"];
     };
   };
@@ -13222,7 +13593,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13277,7 +13648,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13308,7 +13679,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13386,7 +13757,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13409,6 +13780,7 @@ export interface operations {
           "application/json": components["schemas"]["RiskAccount"];
         };
       };
+      402: components["responses"]["BillingCoolOffRefused"];
       default: components["responses"]["Error"];
     };
   };
@@ -13416,7 +13788,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13600,7 +13972,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -13652,7 +14024,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13678,7 +14050,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13709,7 +14081,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13739,7 +14111,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13790,7 +14162,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -13842,7 +14214,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13873,7 +14245,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -13932,7 +14304,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14076,7 +14448,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -14098,7 +14470,7 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
-      /** @description conflict - account_already_leads; quota_exceeded - plan_limit (details.limit) */
+      /** @description conflict - account_already_leads; quota_exceeded - plan_limit (details.limit); terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
       409: {
         headers: {
           [name: string]: unknown;
@@ -14146,7 +14518,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14170,6 +14542,15 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -14177,7 +14558,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14203,7 +14584,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14223,6 +14604,15 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -14230,7 +14620,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14260,7 +14650,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14284,7 +14674,7 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
-      /** @description state_error - leader_not_external, or the leader is paused (an open) or retired; conflict - signal_id_reused; quota_exceeded - plan_limit */
+      /** @description state_error - leader_not_external, or the leader is paused (an open) or retired; conflict - signal_id_reused; quota_exceeded - plan_limit; terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) (an open only: a close is always taken) */
       409: {
         headers: {
           [name: string]: unknown;
@@ -14342,7 +14732,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -14373,7 +14763,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description conflict - already_following; state_error - the leader is retired; quota_exceeded - plan_limit (details.limit) */
+      /** @description conflict - already_following; state_error - the leader is retired; quota_exceeded - plan_limit (details.limit); terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
       409: {
         headers: {
           [name: string]: unknown;
@@ -14446,7 +14836,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14479,6 +14869,15 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description unprocessable - not_on_this_venue (details.options), needs_leader_account */
       422: {
         headers: {
@@ -14495,7 +14894,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14521,7 +14920,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14550,6 +14949,15 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -14557,7 +14965,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14584,7 +14992,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14699,7 +15107,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14725,6 +15133,15 @@ export interface operations {
       402: components["responses"]["BillingPaymentRequired"];
       /** @description venue_suspended - the follower account's venue is DISABLED for this tenant, as Copy Trading reads it (a venue row retired or deleted reads DISABLED), so the reset is refused before anything is written; details.venue, details.state, details.since, details.reason. SUSPENDED refuses none of it: the mandate is signed close-only */
       403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -14881,7 +15298,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -14933,7 +15350,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14957,6 +15374,15 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -14964,7 +15390,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -14988,6 +15414,15 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -14995,7 +15430,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15018,6 +15453,15 @@ export interface operations {
           "application/json": components["schemas"]["CopyGroupMembersResult"];
         };
       };
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -15025,7 +15469,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15051,7 +15495,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15123,6 +15567,15 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -15130,7 +15583,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15150,6 +15603,15 @@ export interface operations {
         };
       };
       402: components["responses"]["BillingPaymentRequired"];
+      /** @description terms_not_accepted - past the legal grace period of a Terms of Service or MetaTrader 5 licence version the organisation has not accepted, until its owner accepts it (details.documents) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       default: components["responses"]["Error"];
     };
   };
@@ -15207,7 +15669,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;
@@ -15298,7 +15760,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15338,7 +15800,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15357,7 +15819,6 @@ export interface operations {
           "application/json": components["schemas"]["WebhookSecretRotated"];
         };
       };
-      402: components["responses"]["BillingPaymentRequired"];
       /** @description conflict - details.reason idempotency_key_reused: this Idempotency-Key made the endpoint's latest rotation, so nothing is rotated again and the secret is not shown again; details.endpoint_id and details.previous_secret_until say which rotation it was. Use the secret from the first answer; if that answer was lost, rotate again with a new Idempotency-Key. The previous secret keeps signing until previous_secret_until */
       409: {
         headers: {
@@ -15436,7 +15897,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path: {
@@ -15486,7 +15947,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. */
+        /** @description A key is remembered for 24 hours per key-holder. The same key with an identical body returns the original answer with `duplicate: true`. The same key with a DIFFERENT body is 409 `conflict` with `details.reason = idempotency_key_reused` and `details.original_command_id`: silently answering a different order with the first order's result is the failure that loses money unnoticed. The body is compared as its canonical JSON, and the SDK does this for the caller. When the first request's outcome cannot be read yet (its command may already be on its way), the same key answers 503 `dependency_unavailable` with `details.reason = busy` and `Retry-After` while it may still become readable, and then 409 `conflict` with `details.reason = idempotency_key_reused` and `details.replay_unknown: true`: the key may have placed a command, so check your orders, and use a new key to place another. A second command is never made under that key. A key may not start with `portal:`, the customer portal's own namespace: every write the portal's changes are applied through (Copy Trading's and Risk Management's) refuses one with 400 `validation_error` and `details.header = Idempotency-Key`. */
         "Idempotency-Key": components["parameters"]["idempotencyKey"];
       };
       path?: never;

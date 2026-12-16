@@ -17,8 +17,11 @@
 // - Almost nothing is buffered on the caller's behalf. When the caller falls behind, the socket is
 //   paused, so a slow consumer meets real backpressure and is eventually dropped by the server
 //   with 4008, which this reports, instead of reading minutes-old prices believing they are live.
-// - Gaps are counted, not hidden. `seq` increases per channel; anything missing is arithmetic, and
-//   `stats.dropped` carries the total.
+// - Gaps are counted where a gap proves a loss. On `account:{terminal_id}` `seq` counts the
+//   terminal's messages one by one, so anything missing is arithmetic and `stats.dropped` carries
+//   the total. On every other channel `seq` is a position (a stream entry id, `ms*1000+n`): it only
+//   increases, ticks published together share one, and a jump says nothing about what was lost,
+//   so nothing is counted there.
 //
 // The upgrade is signed exactly as a REST request is, over `GET /v1/stream`.
 
@@ -38,7 +41,7 @@ export type Timeframe = "M1" | "M5" | "M15" | "M30" | "H1" | "H4" | "D1" | "W1" 
 
 /** Exactly the platform's own pattern for a channel key (`StreamChannel`). */
 const CHANNEL =
-  /^(md:[0-9a-f-]{36}:[^:]+|candles:[0-9a-f-]{36}:[^:]+:(M1|M5|M15|M30|H1|H4|D1|W1|MN1)|events|results:[0-9a-f-]{36}|account:[0-9a-f-]{36}|ea:[0-9a-f-]{36}|book:[0-9a-f-]{36}:[^:]+)$/;
+  /^(md:[0-9a-f-]{36}:[^:]+|md:[0-9a-f-]{36}|candles:[0-9a-f-]{36}:[^:]+:(M1|M5|M15|M30|H1|H4|D1|W1|MN1)|events|results:[0-9a-f-]{36}|account:[0-9a-f-]{36}|ea:[0-9a-f-]{36}|book:[0-9a-f-]{36}:[^:]+)$/;
 
 /**
  * These resume from the last seq after a reconnect. `account:` answers a resume with a fresh
@@ -94,7 +97,10 @@ export class StreamClosed extends MfxError {
 export class StreamMessage {
   constructor(
     readonly channel: string,
-    /** Increases per channel; a jump is counted in `stats.dropped`. */
+    /**
+     * Increases per channel. On an `account:` channel it counts messages one by one and a jump is
+     * counted in `stats.dropped`; elsewhere it is a position, and ticks published together share one.
+     */
     readonly seq: number | null,
     /** The event type on `events` and `results` (`command.completed`); null on a tick or candle. */
     readonly type: string | null,
@@ -130,7 +136,10 @@ export type StreamEvent = StreamMessage | Resync | ChannelRefused;
 export interface StreamStats {
   /** Connections opened after the first one. */
   readonly reconnects: number;
-  /** Messages the sequence numbers prove were not delivered, over every channel. */
+  /**
+   * Messages the sequence numbers prove were not delivered. Only an `account:` channel's `seq`
+   * counts one by one, so only its gaps are counted.
+   */
   readonly dropped: number;
   /** Channels told to resync because the replay window had passed. */
   readonly resyncs: number;
@@ -403,7 +412,11 @@ export class MfxStream implements AsyncIterable<StreamEvent> {
     const seq = Number.isInteger(message.seq) ? (message.seq as number) : null;
     const last = this.#channels.get(channel);
     if (last !== undefined && seq !== null) {
-      if (last !== null && seq > last + 1) this.#bump("dropped", seq - last - 1);
+      // Only an account channel's seq counts one by one (StreamServerMessage in the contract);
+      // every other channel's is a stream entry id, so a gap in it is not a count.
+      if (last !== null && channel.startsWith("account:") && seq > last + 1) {
+        this.#bump("dropped", seq - last - 1);
+      }
       this.#channels.set(channel, seq);
     }
     const data = message.data;

@@ -70,6 +70,14 @@ logged in to.
 | Billing   | `client.billing`: standing, profiles, forecast, prices, the price list and invoices   |
 | Tenant    | `client.tenant.serviceAgreement()`: the Service Agreement or Terms still to accept    |
 
+A missing payment refuses a write with `BillingPaymentRequiredError` (402), whose `action.portalPath`
+is the portal page that clears it; reads keep working, and an execution method returns it as a
+refused result carrying the platform's sentence in `detail`. In a cool-off only the ways out are
+accepted: a new order is refused, while a close, a cancel and turning risk protection on still work.
+After the stop a command is 409 `state_error` with `StateError.reason` `billing_suspended` (the close
+included, as the terminal is undeployed): manage the position at your broker. Neither is retried by
+the SDK; pay, then send again.
+
 Submitting a terminal's login, farms, account reads, market-data subscriptions and the rest of
 order management are next. Until then the [Python SDK](https://github.com/mfx-platform/mfx-sdk-python)
 and the API itself cover them. The full API is described at [docs.mfxhub.com](https://docs.mfxhub.com).

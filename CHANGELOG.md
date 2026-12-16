@@ -4,7 +4,52 @@ Every release of `@mfxhub/sdk`, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.10.0 - 2026-12-16
+
+### Added
+
+- `terminals.submitCredentials(terminalId, { login, password, server, idempotencyKey, credType })`:
+  put a broker login on a terminal (`POST /terminals/{id}/credentials`), answered with the
+  platform's `CredentialAccepted` reference. It is a write, sent once and never retried, and a
+  refusal throws its typed error (`NotFoundError`, `UnsupportedBrokerError`, `ValidationError`).
+  The password is best passed as the new `Secret`, which prints and serialises as `***` and gives
+  its value only to `.reveal()`; the SDK sends it once in the body and keeps no copy, and no error
+  or log line carries it.
+- `md.putServerSubscription`, `md.serverSubscription` and `md.deleteServerSubscription`: the
+  whole-server quote subscription on `md:{serverId}` (`PUT`, `GET`, `DELETE /md/servers/{id}/subscription`),
+  and `tradingAccounts.ctraderReturnOrigins` and `tradingAccounts.setCtraderReturnOrigins`: the https
+  origins a cTrader grant may send the trader back to (`GET`, `PUT /accounts/ctrader/return-origins`).
+- `BillingPaymentRequiredError.hint` and `.replayUnknown`, the two `details` fields of a 402
+  `billing_payment_required` the error did not yet expose. `hint` is the write still allowed
+  (`POSITION_CLOSE`, `ORDER_CANCEL`), null when none is named. `replayUnknown` is true when a write
+  refused in a cool-off carried an `Idempotency-Key` the platform could not look up: it may already
+  have been accepted, so check the resource before sending it again under a new key.
+- `StateError.reason` and `StateError.state`, the platform's `details.reason` and `details.state`
+  (null when it gave none). A command to an account stopped for a missing payment is 409
+  `state_error` with reason `billing_suspended`: an execution method returns it as a refused
+  result with the platform's text in `detail`, any other call throws it, and it is not retried, as
+  a 402 is not. The README says what still works in a cool-off.
+- `stream` accepts the `md:{server_id}` channel key, the whole-server quote channel that
+  `md.putServerSubscription` opens (#61).
+
+### Changed
+
+- `MfxApiError.retryable` reads the catalogue's per-reason `retryable_reasons`, so a 409
+  `state_error` whose reason is `target_not_read` is retryable where the plain code is not (#69).
+
+## 0.9.1
+
+### Security
+
+- `ws` is raised to the patched release of the 8.23 line ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)), which the stream client depends on. `package.json` now asks for `^8.23.1`.
+
+### Fixed
+
+- `stats.dropped` counts a `seq` gap on an `account:` channel only. It counted one on every
+  channel, but only an account channel's `seq` counts one by one: on `md:`, `candles:`, `book:`,
+  `ea:`, `events` and `results:` it is a stream position (`ms*1000+n`), and ticks published together
+  share one, so a jump read as hundreds of thousands of dropped messages that never existed.
+  `resume` still sends the last `seq` seen on every channel that replays.
 
 ## 0.9.0
 
